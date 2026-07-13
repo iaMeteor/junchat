@@ -1204,6 +1204,113 @@ final class TimelineViewModelTests {
 
 extension TimelineViewModelTests {
     @Test
+    func messageActionsAreHiddenDuringMessageSelection() {
+        #expect(TimelineItemAccessibilityPolicy.showsMessageActions(isMessageSelectionActive: false))
+        #expect(!TimelineItemAccessibilityPolicy.showsMessageActions(isMessageSelectionActive: true))
+    }
+
+    @Test
+    func sameIDEditCancelsSuspendedForwardingPreparation() async throws {
+        let item = TextRoomTimelineItem(eventID: "edited", text: "Original", sender: "alice")
+        let replacement = TextRoomTimelineItem(eventID: "edited", text: "Edited", sender: "alice")
+
+        try await assertTimelineReplacementCancelsForwardingPreparation(item: item, replacement: replacement)
+    }
+
+    @Test
+    func sameIDRedactionCancelsSuspendedForwardingPreparation() async throws {
+        let item = TextRoomTimelineItem(eventID: "redacted", sender: "alice")
+        let replacement = RedactedRoomTimelineItem(id: item.id,
+                                                   body: "Removed",
+                                                   timestamp: item.timestamp,
+                                                   isOutgoing: item.isOutgoing,
+                                                   isEditable: false,
+                                                   canBeRepliedTo: false,
+                                                   sender: item.sender)
+
+        try await assertTimelineReplacementCancelsForwardingPreparation(item: item, replacement: replacement)
+    }
+
+    @Test
+    func sameIDForwardabilityChangeCancelsSuspendedForwardingPreparation() async throws {
+        let item = TextRoomTimelineItem(eventID: "non-forwardable", sender: "alice")
+        let replacement = PollRoomTimelineItem(id: item.id,
+                                               poll: .disclosed(),
+                                               body: "Poll",
+                                               timestamp: item.timestamp,
+                                               isOutgoing: item.isOutgoing,
+                                               isEditable: false,
+                                               canBeRepliedTo: true,
+                                               sender: item.sender,
+                                               properties: .init())
+
+        try await assertTimelineReplacementCancelsForwardingPreparation(item: item, replacement: replacement)
+    }
+
+    @Test
+    func threadNavigationCancelsSuspendedForwardingPreparation() async throws {
+        let item = TextRoomTimelineItem(eventID: "thread-navigation", sender: "alice")
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        let contentCompleted = deferFulfillment(contentGate.completions) { $0 == item.id }
+        let noOutboundAction = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            switch action {
+            case .displayThread, .displayMessageForwarding:
+                true
+            default:
+                false
+            }
+        }
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        viewModel.process(viewAction: .displayThread(itemID: item.id))
+        contentGate.resume(itemID: item.id)
+
+        try await contentCompleted.fulfill()
+        try await noOutboundAction.fulfill()
+        #expect(contentGate.cancelledIDs == [item.id])
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
+    }
+
+    @Test
+    func senderDetailsCancelsSuspendedForwardingPreparation() async throws {
+        let item = TextRoomTimelineItem(eventID: "sender-details", sender: "alice")
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        let contentCompleted = deferFulfillment(contentGate.completions) { $0 == item.id }
+        let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .displayMessageForwarding = action else { return false }
+            return true
+        }
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        viewModel.process(viewAction: .tappedOnSenderDetails(sender: item.sender))
+        #expect(viewModel.state.bindings.manageMemberViewModel == nil)
+        contentGate.resume(itemID: item.id)
+
+        try await contentCompleted.fulfill()
+        try await noForward.fulfill()
+        #expect(contentGate.cancelledIDs == [item.id])
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
+    }
+
+    @Test
     func messageSelectionRemainsUntilCompleteForwardingBatchIsPrepared() async throws {
         let items = [
             TextRoomTimelineItem(eventID: "forward-1", sender: "alice"),
@@ -1421,6 +1528,36 @@ extension TimelineViewModelTests {
         #expect(displayedError?.title == UntranslatedL10n.screenRoomMessageSelectionChangedError)
         #expect(displayedError?.title != L10n.errorUnknown)
         #expect(viewModel.state.messageSelectionState.selectedIDs == Set(items.compactMap(\.id.eventOrTransactionID)))
+    }
+
+    private func assertTimelineReplacementCancelsForwardingPreparation(item: TextRoomTimelineItem,
+                                                                       replacement: RoomTimelineItemProtocol) async throws {
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        let contentCompleted = deferFulfillment(contentGate.completions) { $0 == item.id }
+        let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .displayMessageForwarding = action else { return false }
+            return true
+        }
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        timelineController.timelineItems = [replacement]
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [replacement], isSwitchingTimelines: false))
+
+        contentGate.resume(itemID: item.id)
+        try await contentCompleted.fulfill()
+        try await noForward.fulfill()
+
+        #expect(contentGate.cancelledIDs == [item.id])
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
     }
 }
 

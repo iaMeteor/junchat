@@ -38,13 +38,13 @@ struct RoomScreen: View {
             .background(Color.compound.bgCanvasDefault.ignoresSafeArea())
             .topBanners([
                 TopBannerLayer(verticalBanners: [
-                    TopBannerItem(activeCallJoinBanner, isVisible: context.viewState.shouldShowActiveCallInvitation && !isVoiceOverEnabled),
+                    TopBannerItem(activeCallJoinBanner.disabled(isMessageSelectionActive), isVisible: context.viewState.shouldShowActiveCallInvitation && !isVoiceOverEnabled),
                     TopBannerItem(privacyModeBanner, isVisible: shouldShowPrivacyModeBanner && !isVoiceOverEnabled),
-                    TopBannerItem(pinnedItemsBanner, isVisible: context.viewState.shouldShowPinnedEventsBanner && !isVoiceOverEnabled),
-                    TopBannerItem(liveLocationBanner, isVisible: context.viewState.isSharingLiveLocation && !isVoiceOverEnabled)
+                    TopBannerItem(pinnedItemsBanner.disabled(isMessageSelectionActive), isVisible: context.viewState.shouldShowPinnedEventsBanner && !isVoiceOverEnabled),
+                    TopBannerItem(liveLocationBanner.disabled(isMessageSelectionActive), isVisible: context.viewState.isSharingLiveLocation && !isVoiceOverEnabled)
                 ]),
                 // This can overlay on top of the stacked banners
-                TopBannerLayer(knockRequestsBanner, isVisible: context.viewState.shouldSeeKnockRequests)
+                TopBannerLayer(knockRequestsBanner.disabled(isMessageSelectionActive), isVisible: context.viewState.shouldSeeKnockRequests)
             ], footer: dateBadge)
             .safeAreaInset(edge: .top) {
                 // When VoiceOver is enabled, the table view isn't reversed and the scroll gestures
@@ -54,16 +54,16 @@ struct RoomScreen: View {
                 if context.viewState.shouldShowActiveCallInvitation || shouldShowPrivacyModeBanner || context.viewState.shouldShowPinnedEventsBanner || context.viewState.isSharingLiveLocation, isVoiceOverEnabled {
                     VStack(spacing: 0) {
                         if context.viewState.shouldShowActiveCallInvitation {
-                            activeCallJoinBanner
+                            activeCallJoinBanner.disabled(isMessageSelectionActive)
                         }
                         if shouldShowPrivacyModeBanner {
                             privacyModeBanner
                         }
                         if context.viewState.shouldShowPinnedEventsBanner {
-                            pinnedItemsBanner
+                            pinnedItemsBanner.disabled(isMessageSelectionActive)
                         }
                         if context.viewState.isSharingLiveLocation {
-                            liveLocationBanner
+                            liveLocationBanner.disabled(isMessageSelectionActive)
                         }
                     }
                 }
@@ -74,6 +74,7 @@ struct RoomScreen: View {
                                          mediaProvider: context.mediaProvider) { action in
                         context.send(viewAction: .footerViewAction(action))
                     }
+                    .disabled(isMessageSelectionActive)
 
                     if timelineContext.viewState.messageSelectionState.isActive {
                         messageSelectionToolbar
@@ -92,6 +93,7 @@ struct RoomScreen: View {
             .toolbarRole(RoomHeaderView.toolbarRole)
             .navigationTitle(L10n.screenRoomTitle) // Hidden but used for back button text.
             .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(isMessageSelectionActive)
             .toolbar { toolbar }
             .toolbarBackground(.visible, for: .navigationBar) // Fix the toolbar's background.
             .overlay { loadingIndicator }
@@ -226,6 +228,10 @@ struct RoomScreen: View {
         timelineContext.isScrolledToBottom && timelineContext.viewState.timelineState.isLive
     }
 
+    private var isMessageSelectionActive: Bool {
+        timelineContext.viewState.messageSelectionState.isActive
+    }
+
     private var shouldShowPrivacyModeBanner: Bool {
         context.viewState.isPrivacyModeEnabled && showPrivacyModeBanner
     }
@@ -315,11 +321,13 @@ struct RoomScreen: View {
                            mediaProvider: context.mediaProvider) {
                 context.send(viewAction: .displayRoomDetails)
             }
+            .disabled(isMessageSelectionActive)
         }
 
         if !ProcessInfo.processInfo.isiOSAppOnMac {
             if context.viewState.shouldShowCallButton {
-                RoomCallControlsToolbar(viewState: context.viewState) { isVoiceCall in
+                RoomCallControlsToolbar(viewState: context.viewState,
+                                        isDisabled: isMessageSelectionActive) { isVoiceCall in
                     context.send(viewAction: .displayCall(isVoiceCall: isVoiceCall))
                 }
             }
@@ -332,6 +340,7 @@ struct RoomScreen: View {
                         .foregroundColor(context.viewState.isPrivacyModeEnabled ? .compound.iconAccentPrimary : .compound.iconPrimary)
                 }
                 .accessibilityLabel(context.viewState.isPrivacyModeEnabled ? "关闭隐私模式" : "开启隐私模式")
+                .disabled(isMessageSelectionActive)
             }
         }
 
@@ -346,6 +355,7 @@ struct RoomScreen: View {
                 } label: {
                     CompoundIcon(\.threads)
                 }
+                .disabled(isMessageSelectionActive)
             }
         }
     }

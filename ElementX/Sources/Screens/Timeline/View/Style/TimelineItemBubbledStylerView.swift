@@ -142,6 +142,7 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
             .onTapGesture {
                 context.send(viewAction: .tappedOnSenderDetails(sender: timelineItem.sender))
             }
+            .allowsHitTesting(!isMessageSelectionActive)
             .padding(.top, 8)
         }
     }
@@ -150,12 +151,14 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
         // Figma overlaps reactions by 3
         VStack(alignment: alignment, spacing: -3) {
             messageBubbleWithActions
-                .timelineItemAccessibility(timelineItem) {
+                .timelineItemAccessibility(timelineItem,
+                                           showsMessageActions: TimelineItemAccessibilityPolicy.showsMessageActions(isMessageSelectionActive: isMessageSelectionActive)) {
                     context.send(viewAction: .displayTimelineItemMenu(itemID: timelineItem.id))
                 }
 
             // Do not display reactions in the pinned events timeline
-            if context.viewState.timelineKind != .pinned,
+            if !isMessageSelectionActive,
+               context.viewState.timelineKind != .pinned,
                !timelineItem.properties.reactions.isEmpty {
                 TimelineReactionsView(context: context,
                                       itemID: timelineItem.id,
@@ -165,7 +168,8 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
                     .onTapGesture { }
             }
 
-            if context.viewState.areThreadsEnabled,
+            if !isMessageSelectionActive,
+               context.viewState.areThreadsEnabled,
                !context.viewState.timelineKind.isThread,
                let threadSummary = timelineItem.properties.threadSummary {
                 TimelineThreadSummaryView(threadSummary: threadSummary) {
@@ -180,6 +184,7 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
     var messageBubbleWithActions: some View {
         if isMessageSelectionActive {
             messageBubble
+                .disabled(true)
                 .pinnedIndicator(isPinned: isPinned, isOutgoing: timelineItem.isOutgoing)
                 .padding(.top, messageBubbleTopPadding)
         } else {

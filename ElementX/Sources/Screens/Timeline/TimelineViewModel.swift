@@ -171,6 +171,11 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     // MARK: - Public
 
     override func process(viewAction: TimelineViewAction) {
+        if state.messageSelectionState.isActive, viewAction.isBlockedDuringMessageSelection {
+            cancelMessageForwardingPreparation()
+            return
+        }
+
         switch viewAction {
         case .itemAppeared(let id):
             Task { await timelineController.processItemAppearance(id) }
@@ -472,6 +477,9 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
                 switch callback {
                 case .updatedTimelineItems(let updatedItems, let isSwitchingTimelines):
+                    if prepareMessageForwardingTask != nil {
+                        cancelMessageForwardingPreparation()
+                    }
                     buildTimelineViews(timelineItems: updatedItems, isSwitchingTimelines: isSwitchingTimelines)
 
                     if !updatedItems.isEmpty {
@@ -1331,6 +1339,33 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                                                               type: .toast,
                                                               title: title,
                                                               iconName: "xmark"))
+    }
+}
+
+private extension TimelineViewAction {
+    var isBlockedDuringMessageSelection: Bool {
+        switch self {
+        case .mediaTapped,
+             .itemSendInfoTapped,
+             .toggleReaction,
+             .displayTimelineItemMenu,
+             .handleTimelineItemMenuAction,
+             .tappedOnSenderDetails,
+             .displayReactionSummary,
+             .displayEmojiPicker,
+             .displayReadReceipts,
+             .displayThread,
+             .handlePasteOrDrop,
+             .handlePollAction,
+             .handleAudioPlayerAction,
+             .stopLiveLocationSharing,
+             .focusOnEventID,
+             .focusLive,
+             .displayPredecessorRoom:
+            true
+        default:
+            false
+        }
     }
 }
 
