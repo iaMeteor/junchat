@@ -12,6 +12,7 @@ import Foundation
 import MatrixRustSDK
 import MatrixRustSDKMocks
 import Testing
+import UIKit
 
 @MainActor
 struct MessageForwardingScreenViewModelTests {
@@ -28,7 +29,8 @@ struct MessageForwardingScreenViewModelTests {
         viewModel = MessageForwardingScreenViewModel(forwardingBatch: .init(firstItem: forwardingItem),
                                                      userSession: UserSessionMock(.init(clientProxy: clientProxy)),
                                                      roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
-                                                     userIndicatorController: UserIndicatorControllerMock())
+                                                     userIndicatorController: UserIndicatorControllerMock(),
+                                                     ledgerStore: InMemoryMessageForwardingLedgerStore())
         context = viewModel.context
     }
 
@@ -122,7 +124,8 @@ struct MessageForwardingScreenViewModelTests {
                                                                                 remainingItems: [secondForwardingItem]),
                                                          userSession: UserSessionMock(.init(clientProxy: clientProxy)),
                                                          roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
-                                                         userIndicatorController: UserIndicatorControllerMock())
+                                                         userIndicatorController: UserIndicatorControllerMock(),
+                                                         ledgerStore: InMemoryMessageForwardingLedgerStore())
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
 
@@ -469,6 +472,203 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     @Test
+    func persistsAdmissionBeforeCallingTheSDK() async throws {
+        let ledgerStore = InMemoryMessageForwardingLedgerStore()
+        let targetTimeline = TimelineProxyMock(.init())
+        targetTimeline.queueMessageEventContentClosure = { _ in
+            #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                      destinationRoomID: "2",
+                                      item: forwardingItem) == .admitting)
+            return .failure(.failedRedacting)
+        }
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                      targetTimeline: targetTimeline,
+                                      ledgerStore: ledgerStore)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let failed = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 1
+        }
+
+        context.send(viewAction: .send)
+        try await failed.fulfill()
+
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 1)
+        #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                  destinationRoomID: "2",
+                                  item: forwardingItem) == nil)
+    }
+
+    @Test
+    func reconstructedAdmissionRequiresExplicitResolutionAndIsNotResent() async throws {
+        let ledgerStore = InMemoryMessageForwardingLedgerStore()
+        #expect(ledgerStore.setState(.admitted,
+                                     accountID: RoomMemberProxyMock.mockMe.userID,
+                                     destinationRoomID: "2",
+                                     item: forwardingItem))
+        let targetTimeline = TimelineProxyMock(.init())
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                      targetTimeline: targetTimeline,
+                                      ledgerStore: ledgerStore)
+        let context = viewModel.context
+
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        #expect(context.viewState.forwardingProgress?.unknownCount == 1)
+        #expect(context.viewState.isDestinationLocked)
+
+        context.send(viewAction: .send)
+        #expect(context.viewState.bindings.isUnknownOutcomeResolutionPresented)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 0)
+
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
+            return true
+        }
+        context.send(viewAction: .continueWithoutResending)
+        try await queued.fulfill()
+
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 0)
+    }
+
+    @Test
+    func explicitSendAgainRequeuesAnUnknownAdmission() async throws {
+        let ledgerStore = InMemoryMessageForwardingLedgerStore()
+        #expect(ledgerStore.setState(.admitted,
+                                     accountID: RoomMemberProxyMock.mockMe.userID,
+                                     destinationRoomID: "2",
+                                     item: forwardingItem))
+        let targetTimeline = TimelineProxyMock(.init())
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                      targetTimeline: targetTimeline,
+                                      ledgerStore: ledgerStore)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        context.send(viewAction: .send)
+        #expect(context.viewState.bindings.isUnknownOutcomeResolutionPresented)
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .sendUnknownAgain)
+        try await queued.fulfill()
+
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 1)
+        #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                  destinationRoomID: "2",
+                                  item: forwardingItem) == .admitted)
+    }
+
+    @Test
+    func appSuspensionAbortsAnAdmittedHandleAndLeavesItSafeToRetry() async throws {
+        let notificationCenter = NotificationCenter()
+        let ledgerStore = InMemoryMessageForwardingLedgerStore()
+        let sendGate = ForwardingSendGate()
+        let sendHandle = SendHandleSDKMock()
+        sendHandle.abortReturnValue = true
+        let targetTimeline = TimelineProxyMock(.init())
+        let results = ForwardingResultSequence([
+            .success(sendHandle),
+            .failure(.failedRedacting)
+        ])
+        targetTimeline.queueMessageEventContentClosure = { _ in
+            if targetTimeline.queueMessageEventContentCallsCount == 2 {
+                await sendGate.wait()
+            }
+            return results.next()
+        }
+        let forwardingBatch = makeForwardingBatch(count: 2)
+        let viewModel = makeViewModel(forwardingBatch: forwardingBatch,
+                                      targetTimeline: targetTimeline,
+                                      ledgerStore: ledgerStore,
+                                      notificationCenter: notificationCenter)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let cancelling = deferFulfillment(context.$viewState) { $0.forwardingProgress?.isCancelling == true }
+        let noQueued = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .queued = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .send)
+        try await waitForSendCount(2, timeline: targetTimeline)
+        notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        try await cancelling.fulfill()
+        sendGate.open()
+        try await waitForAbortCount(1, handle: sendHandle)
+        try await waitForCondition { context.viewState.forwardingProgress == nil }
+        try await noQueued.fulfill()
+
+        #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                  destinationRoomID: "2",
+                                  item: forwardingBatch.items[0]) == nil)
+    }
+
+    @Test
+    func unabortableAdmissionRemainsAnUnknownOutcome() async throws {
+        let ledgerStore = InMemoryMessageForwardingLedgerStore()
+        let sendHandle = SendHandleSDKMock()
+        sendHandle.abortReturnValue = false
+        let targetTimeline = TimelineProxyMock(.init())
+        let results = ForwardingResultSequence([
+            .success(sendHandle),
+            .failure(.failedRedacting)
+        ])
+        targetTimeline.queueMessageEventContentClosure = { _ in results.next() }
+        let forwardingBatch = makeForwardingBatch(count: 2)
+        let viewModel = makeViewModel(forwardingBatch: forwardingBatch,
+                                      targetTimeline: targetTimeline,
+                                      ledgerStore: ledgerStore)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let partiallyQueued = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 1
+        }
+        context.send(viewAction: .send)
+        try await partiallyQueued.fulfill()
+        let dismissed = deferFulfillment(viewModel.actions) { action in
+            guard case .dismiss = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .cancel)
+        try await dismissed.fulfill()
+
+        #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                  destinationRoomID: "2",
+                                  item: forwardingBatch.items[0]) == .unknown)
+        #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                  destinationRoomID: "2",
+                                  item: forwardingBatch.items[1]) == nil)
+    }
+
+    @Test
+    func completedRoutingCleansPersistedAdmissions() async throws {
+        let ledgerStore = InMemoryMessageForwardingLedgerStore()
+        let targetTimeline = TimelineProxyMock(.init())
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                      targetTimeline: targetTimeline,
+                                      ledgerStore: ledgerStore)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .send)
+        try await queued.fulfill()
+
+        #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                  destinationRoomID: "2",
+                                  item: forwardingItem) == .admitted)
+        viewModel.confirmForwardingCompleted()
+        #expect(ledgerStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                  destinationRoomID: "2",
+                                  item: forwardingItem) == nil)
+    }
+
+    @Test
     func timelineProxyPropagatesForwardingSendFailures() async {
         let timeline = TimelineSDKMock()
         timeline.sendMsgThrowableError = ForwardingTestError.sendFailed
@@ -491,7 +691,9 @@ struct MessageForwardingScreenViewModelTests {
 
     private func makeViewModel(forwardingBatch: MessageForwardingBatch,
                                targetTimeline: TimelineProxyProtocol,
-                               userIndicatorController: UserIndicatorControllerProtocol? = nil) -> MessageForwardingScreenViewModel {
+                               userIndicatorController: UserIndicatorControllerProtocol? = nil,
+                               ledgerStore: MessageForwardingLedgerStoreProtocol = InMemoryMessageForwardingLedgerStore(),
+                               notificationCenter: NotificationCenter = .default) -> MessageForwardingScreenViewModel {
         let targetRoom = JoinedRoomProxyMock(.init(id: "2"))
         targetRoom.timeline = targetTimeline
         let clientProxy = ClientProxyMock(.init())
@@ -499,7 +701,9 @@ struct MessageForwardingScreenViewModelTests {
         return MessageForwardingScreenViewModel(forwardingBatch: forwardingBatch,
                                                 userSession: UserSessionMock(.init(clientProxy: clientProxy)),
                                                 roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
-                                                userIndicatorController: userIndicatorController ?? UserIndicatorControllerMock())
+                                                userIndicatorController: userIndicatorController ?? UserIndicatorControllerMock(),
+                                                ledgerStore: ledgerStore,
+                                                notificationCenter: notificationCenter)
     }
 
     private func waitForSendCount(_ count: Int, timeline: TimelineProxyMock) async throws {
@@ -531,6 +735,39 @@ struct MessageForwardingScreenViewModelTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         throw ForwardingTestError.timedOut
+    }
+}
+
+private final class InMemoryMessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
+    private struct Key: Hashable {
+        let accountID: String
+        let destinationRoomID: String
+        let item: MessageForwardingItem
+    }
+
+    private var states = [Key: MessageForwardingLedgerState]()
+
+    func state(accountID: String,
+               destinationRoomID: String,
+               item: MessageForwardingItem) -> MessageForwardingLedgerState? {
+        states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)]
+    }
+
+    func setState(_ state: MessageForwardingLedgerState,
+                  accountID: String,
+                  destinationRoomID: String,
+                  item: MessageForwardingItem) -> Bool {
+        states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)] = state
+        return true
+    }
+
+    func removeStates(accountID: String,
+                      destinationRoomID: String,
+                      items: [MessageForwardingItem]) -> Bool {
+        for item in items {
+            states.removeValue(forKey: Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item))
+        }
+        return true
     }
 }
 

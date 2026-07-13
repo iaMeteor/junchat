@@ -10,7 +10,13 @@
 "screen_message_forwarding_adding" = "加入中";
 "screen_message_forwarding_adding_to_send_queue" = "正在加入傳送佇列";
 "screen_message_forwarding_cancelling" = "正在取消轉傳";
+"screen_message_forwarding_continue_without_resending" = "繼續，但不重新傳送";
+"screen_message_forwarding_outcome_unknown" = "部分訊息可能已在傳送佇列中";
 "screen_message_forwarding_queue_failed" = "部分訊息未能加入傳送佇列";
+"screen_message_forwarding_resolution_message" = "為避免重複，今聊不會自動再次傳送。請先檢查目標聊天室；你可以繼續但不重新傳送，或選擇再次傳送。";
+"screen_message_forwarding_resolution_title" = "轉傳結果未知";
+"screen_message_forwarding_review" = "查看";
+"screen_message_forwarding_send_again" = "再次傳送";
 "screen_room_message_selection_changed_error" = "部分所選訊息已無法使用，請重新選取後再轉傳。";
 "soft_logout_clear_data_dialog_content" = "要清除此裝置上目前儲存的所有資料嗎？\n重新登入後可存取你的帳號資料和訊息。";
 "soft_logout_clear_data_dialog_title" = "清除資料";

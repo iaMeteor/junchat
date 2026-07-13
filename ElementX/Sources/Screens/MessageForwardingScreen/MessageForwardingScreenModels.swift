@@ -21,7 +21,8 @@ struct MessageForwardingScreenViewState: BindableState {
     var bindings = MessageForwardingScreenViewStateBindings()
 
     var isDestinationLocked: Bool {
-        forwardingProgress?.queuedCount ?? 0 > 0
+        guard let forwardingProgress else { return false }
+        return forwardingProgress.queuedCount + forwardingProgress.unknownCount > 0
     }
 
     var canSend: Bool {
@@ -41,13 +42,20 @@ struct MessageForwardingProgress: Equatable {
     let totalCount: Int
     let queuedCount: Int
     let failedCount: Int
+    let unknownCount: Int
     let isQueueing: Bool
     let isCancelling: Bool
 
-    init(totalCount: Int, queuedCount: Int, failedCount: Int, isQueueing: Bool, isCancelling: Bool = false) {
+    init(totalCount: Int,
+         queuedCount: Int,
+         failedCount: Int,
+         unknownCount: Int = 0,
+         isQueueing: Bool,
+         isCancelling: Bool = false) {
         self.totalCount = totalCount
         self.queuedCount = queuedCount
         self.failedCount = failedCount
+        self.unknownCount = unknownCount
         self.isQueueing = isQueueing
         self.isCancelling = isCancelling
     }
@@ -61,6 +69,8 @@ struct MessageForwardingProgress: Equatable {
             UntranslatedL10n.screenMessageForwardingCancelling
         } else if isQueueing {
             UntranslatedL10n.screenMessageForwardingAddingToSendQueue
+        } else if unknownCount > 0 {
+            UntranslatedL10n.screenMessageForwardingOutcomeUnknown
         } else if failedCount > 0 {
             UntranslatedL10n.screenMessageForwardingQueueFailed
         } else {
@@ -73,6 +83,8 @@ struct MessageForwardingProgress: Equatable {
             UntranslatedL10n.screenMessageForwardingCancelling
         } else if isQueueing {
             UntranslatedL10n.screenMessageForwardingAdding
+        } else if unknownCount > 0 {
+            UntranslatedL10n.screenMessageForwardingReview
         } else if failedCount > 0 {
             L10n.actionRetry
         } else {
@@ -87,11 +99,15 @@ struct MessageForwardingProgress: Equatable {
 
 struct MessageForwardingScreenViewStateBindings {
     var searchQuery = ""
+    var isUnknownOutcomeResolutionPresented = false
 }
 
 enum MessageForwardingScreenViewAction {
     case cancel
+    case cancelUnknownOutcomeResolution
+    case continueWithoutResending
     case send
+    case sendUnknownAgain
     case selectRoom(roomID: String)
     case reachedTop
     case reachedBottom

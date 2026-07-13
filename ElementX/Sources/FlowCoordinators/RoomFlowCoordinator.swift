@@ -1263,16 +1263,20 @@ class RoomFlowCoordinator: FlowCoordinatorProtocol {
                                                                       userIndicatorController: flowParameters.userIndicatorController)
         let coordinator = MessageForwardingScreenCoordinator(parameters: parameters)
         
-        coordinator.actions.sink { [weak self] action in
+        coordinator.actions.sink { [weak self, weak coordinator] action in
             guard let self else { return }
             
             switch action {
             case .dismiss:
                 navigationStackCoordinator.setSheetCoordinator(nil)
             case .queued(let roomID):
-                navigationStackCoordinator.setSheetCoordinator(nil)
                 // Timelines are cached - the local echo will be visible when fetching the room by its ID.
-                stateMachine.tryEvent(.startChildFlow(roomID: roomID, via: [], entryPoint: .room))
+                guard stateMachine.tryEvent(.dismissMessageForwarding),
+                      stateMachine.tryEvent(.startChildFlow(roomID: roomID, via: [], entryPoint: .room)) else {
+                    return
+                }
+                coordinator?.confirmForwardingCompleted()
+                navigationStackCoordinator.setSheetCoordinator(nil)
             }
         }
         .store(in: &cancellables)

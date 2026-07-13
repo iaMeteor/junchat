@@ -56,4 +56,8 @@ final class MessageForwardingScreenCoordinator: CoordinatorProtocol {
     func stop() {
         viewModel.stop()
     }
+
+    func confirmForwardingCompleted() {
+        viewModel.confirmForwardingCompleted()
+    }
 }

@@ -42,11 +42,12 @@ struct MessageForwardingScreen: View {
                                 ProgressView()
                             }
                             Text(progress.statusTitle)
-                                .foregroundStyle(progress.showsFailure ? Color.compound.textCriticalPrimary : Color.compound.textPrimary)
+                                .foregroundStyle(progress.showsFailure || progress.unknownCount > 0 ? Color.compound.textCriticalPrimary : Color.compound.textPrimary)
                         }
 
-                        ProgressView(value: Double(progress.queuedCount), total: Double(progress.totalCount))
-                            .accessibilityValue("\(progress.queuedCount) / \(progress.totalCount)")
+                        let resolvedCount = progress.queuedCount + progress.unknownCount
+                        ProgressView(value: Double(resolvedCount), total: Double(progress.totalCount))
+                            .accessibilityValue("\(resolvedCount) / \(progress.totalCount)")
                     }
                 }
             }
@@ -71,6 +72,20 @@ struct MessageForwardingScreen: View {
         .searchController(query: $context.searchQuery, showsCancelButton: false)
         .compoundSearchField()
         .disableAutocorrection(true)
+        .alert(UntranslatedL10n.screenMessageForwardingResolutionTitle,
+               isPresented: $context.isUnknownOutcomeResolutionPresented) {
+            Button(UntranslatedL10n.screenMessageForwardingContinueWithoutResending) {
+                context.send(viewAction: .continueWithoutResending)
+            }
+            Button(UntranslatedL10n.screenMessageForwardingSendAgain, role: .destructive) {
+                context.send(viewAction: .sendUnknownAgain)
+            }
+            Button(L10n.actionCancel, role: .cancel) {
+                context.send(viewAction: .cancelUnknownOutcomeResolution)
+            }
+        } message: {
+            Text(UntranslatedL10n.screenMessageForwardingResolutionMessage)
+        }
     }
     
     /// The greedy size of Rectangle can create an issue with the navigation bar when the search is highlighted, so is best to use a fixed frame instead of hidden() or EmptyView()
@@ -119,6 +134,8 @@ struct MessageForwardingScreen_Previews: PreviewProvider, TestablePreview {
                                                         progress: .init(totalCount: 3, queuedCount: 2, failedCount: 1, isQueueing: false))
     static let fullyFailedViewModel = makeViewModel(selectedRoomID: "2",
                                                     progress: .init(totalCount: 3, queuedCount: 0, failedCount: 3, isQueueing: false))
+    static let unknownOutcomeViewModel = makeViewModel(selectedRoomID: "2",
+                                                       progress: .init(totalCount: 3, queuedCount: 1, failedCount: 0, unknownCount: 2, isQueueing: false))
 
     static var previews: some View {
         ElementNavigationStack {
@@ -140,6 +157,11 @@ struct MessageForwardingScreen_Previews: PreviewProvider, TestablePreview {
             MessageForwardingScreen(context: fullyFailedViewModel.context)
         }
         .previewDisplayName("Fully failed and unlocked")
+
+        ElementNavigationStack {
+            MessageForwardingScreen(context: unknownOutcomeViewModel.context)
+        }
+        .previewDisplayName("Unknown outcome")
     }
 
     static func makeViewModel(selectedRoomID: String? = nil,

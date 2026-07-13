@@ -10,7 +10,13 @@
 "screen_message_forwarding_adding" = "Adding";
 "screen_message_forwarding_adding_to_send_queue" = "Adding to send queue";
 "screen_message_forwarding_cancelling" = "Cancelling forwarding";
+"screen_message_forwarding_continue_without_resending" = "Continue without resending";
+"screen_message_forwarding_outcome_unknown" = "Some messages may already be in the send queue";
 "screen_message_forwarding_queue_failed" = "Some messages weren't added to the send queue";
+"screen_message_forwarding_resolution_message" = "To avoid duplicates, Junchat won't send them again automatically. Continue without resending, or send them again only after checking the destination.";
+"screen_message_forwarding_resolution_title" = "Forwarding outcome unknown";
+"screen_message_forwarding_review" = "Review";
+"screen_message_forwarding_send_again" = "Send again";
 "screen_room_message_selection_changed_error" = "Some selected messages are no longer available. Select them again and try forwarding.";
 "soft_logout_clear_data_dialog_content" = "Clear all data currently stored on this device?\nSign in again to access your account data and messages.";
 "soft_logout_clear_data_dialog_title" = "Clear data";

@@ -38,8 +38,20 @@ internal enum UntranslatedL10n {
   }
   /// Cancelling forwarding
   internal static var screenMessageForwardingCancelling: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_cancelling") }
+  /// Continue without resending
+  internal static var screenMessageForwardingContinueWithoutResending: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_continue_without_resending") }
+  /// Some messages may already be in the send queue
+  internal static var screenMessageForwardingOutcomeUnknown: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_outcome_unknown") }
   /// Some messages weren't added to the send queue
   internal static var screenMessageForwardingQueueFailed: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_queue_failed") }
+  /// To avoid duplicates, Junchat won't send them again automatically. Continue without resending, or send them again only after checking the destination.
+  internal static var screenMessageForwardingResolutionMessage: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_resolution_message") }
+  /// Forwarding outcome unknown
+  internal static var screenMessageForwardingResolutionTitle: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_resolution_title") }
+  /// Review
+  internal static var screenMessageForwardingReview: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_review") }
+  /// Send again
+  internal static var screenMessageForwardingSendAgain: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_send_again") }
   /// Some selected messages are no longer available. Select them again and try forwarding.
   internal static var screenRoomMessageSelectionChangedError: String { return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_changed_error") }
   /// Clear all data currently stored on this device?

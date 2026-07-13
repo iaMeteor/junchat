@@ -17,6 +17,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     private let clientProxy: ClientProxyProtocol
     private let roomSummaryProvider: RoomSummaryProviderProtocol
     private let userIndicatorController: UserIndicatorControllerProtocol
+    private let ledgerStore: MessageForwardingLedgerStoreProtocol
     private var forwardingOperations: [MessageForwardingOperation]
     private var forwardTask: Task<Void, Never>?
     private var isCancellationRequested = false
@@ -31,12 +32,15 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     init(forwardingBatch: MessageForwardingBatch,
          userSession: UserSessionProtocol,
          roomSummaryProvider: RoomSummaryProviderProtocol,
-         userIndicatorController: UserIndicatorControllerProtocol) {
+         userIndicatorController: UserIndicatorControllerProtocol,
+         ledgerStore: MessageForwardingLedgerStoreProtocol = MessageForwardingLedgerStore(userDefaults: AppSettings.sharedUserDefaults),
+         notificationCenter: NotificationCenter = .default) {
         self.forwardingBatch = forwardingBatch
         forwardingOperations = forwardingBatch.items.map { MessageForwardingOperation(item: $0) }
         clientProxy = userSession.clientProxy
         self.roomSummaryProvider = roomSummaryProvider
         self.userIndicatorController = userIndicatorController
+        self.ledgerStore = ledgerStore
 
         super.init(initialViewState: MessageForwardingScreenViewState(), mediaProvider: userSession.mediaProvider)
 
@@ -59,6 +63,13 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             }
             .store(in: &cancellables)
 
+        notificationCenter.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.cancelForwarding(dismissWhenComplete: false)
+            }
+            .store(in: &cancellables)
+
         updateRooms()
     }
 
@@ -66,8 +77,14 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         switch viewAction {
         case .cancel:
             cancelForwarding(dismissWhenComplete: true)
+        case .cancelUnknownOutcomeResolution:
+            state.bindings.isUnknownOutcomeResolutionPresented = false
+        case .continueWithoutResending:
+            continueWithoutResendingUnknownOperations()
         case .send:
             startForwarding()
+        case .sendUnknownAgain:
+            resendUnknownOperations()
         case .selectRoom(let roomID):
             selectRoom(roomID)
         case .reachedTop:
@@ -81,6 +98,15 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         cancelForwarding(dismissWhenComplete: false)
         // This is a shared provider so we should reset the filtering when we are done with the view
         roomSummaryProvider.setFilter(.all(filters: []))
+    }
+
+    func confirmForwardingCompleted() {
+        guard let roomID = state.selectedRoomID else { return }
+        if !ledgerStore.removeStates(accountID: clientProxy.userID,
+                                     destinationRoomID: roomID,
+                                     items: forwardingBatch.items) {
+            MXLog.error("Failed clearing the message forwarding admission ledger.")
+        }
     }
 
     // MARK: - Private
@@ -130,12 +156,24 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             resetFailedOperations()
         }
         state.selectedRoomID = roomID
+        restorePersistedOperations(for: roomID)
     }
 
     private func startForwarding() {
         guard forwardTask == nil, state.canSend, let roomID = state.selectedRoomID else {
             return
         }
+
+        guard !forwardingOperations.contains(where: \.status.isUnknownOutcome) else {
+            state.bindings.isUnknownOutcomeResolutionPresented = true
+            return
+        }
+
+        beginForwarding(to: roomID)
+    }
+
+    private func beginForwarding(to roomID: String) {
+        guard forwardTask == nil else { return }
 
         isCancellationRequested = false
         shouldDismissAfterCancellation = false
@@ -158,7 +196,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
                 return await cancelQueuedOperations()
             }
 
-            MXLog.error("Failed retrieving room to forward to with id: \(roomID)")
+            MXLog.error("Failed retrieving the destination room for message forwarding.")
             markUnqueuedOperationsAsFailed()
             return finishForwardingAttempt(roomID: roomID)
         }
@@ -166,6 +204,16 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         for index in forwardingOperations.indices where forwardingOperations[index].status.shouldQueue {
             if isCancellationRequested {
                 return await cancelQueuedOperations()
+            }
+
+            guard ledgerStore.setState(.admitting,
+                                       accountID: clientProxy.userID,
+                                       destinationRoomID: roomID,
+                                       item: forwardingOperations[index].item) else {
+                forwardingOperations[index].status = .queueingFailed
+                MXLog.error("Failed persisting message forwarding queue admission.")
+                updateProgress(isQueueing: true, isCancelling: false)
+                continue
             }
 
             forwardingOperations[index].status = .queueing
@@ -176,9 +224,20 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             switch result {
             case .success(let sendHandle):
                 forwardingOperations[index].status = .queued(sendHandle)
+                if !ledgerStore.setState(.admitted,
+                                         accountID: clientProxy.userID,
+                                         destinationRoomID: roomID,
+                                         item: forwardingOperations[index].item) {
+                    MXLog.error("Failed updating the message forwarding admission ledger.")
+                }
             case .failure(let error):
                 forwardingOperations[index].status = .queueingFailed
-                MXLog.error("Failed adding forwarded message to the send queue with error: \(error)")
+                if !ledgerStore.removeStates(accountID: clientProxy.userID,
+                                             destinationRoomID: roomID,
+                                             items: [forwardingOperations[index].item]) {
+                    MXLog.error("Failed clearing a rejected message forwarding admission.")
+                }
+                MXLog.error("Failed adding a forwarded message to the send queue: \(type(of: error))")
             }
 
             if isCancellationRequested {
@@ -209,6 +268,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         state.forwardingProgress = MessageForwardingProgress(totalCount: forwardingOperations.count,
                                                              queuedCount: forwardingOperations.count { $0.status.isAcceptedByQueue },
                                                              failedCount: forwardingOperations.count { $0.status.isQueueingFailure },
+                                                             unknownCount: forwardingOperations.count { $0.status.isUnknownOutcome },
                                                              isQueueing: isQueueing,
                                                              isCancelling: isCancelling)
     }
@@ -226,6 +286,45 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             forwardingOperations[index].status = .pending
         }
         state.forwardingProgress = nil
+    }
+
+    private func restorePersistedOperations(for roomID: String) {
+        for index in forwardingOperations.indices where forwardingOperations[index].status.shouldQueue {
+            guard ledgerStore.state(accountID: clientProxy.userID,
+                                    destinationRoomID: roomID,
+                                    item: forwardingOperations[index].item) != nil else {
+                continue
+            }
+            forwardingOperations[index].status = .restoredUnknown
+        }
+
+        if forwardingOperations.contains(where: \.status.isUnknownOutcome) {
+            updateProgress(isQueueing: false, isCancelling: false)
+        }
+    }
+
+    private func continueWithoutResendingUnknownOperations() {
+        guard let roomID = state.selectedRoomID else { return }
+        state.bindings.isUnknownOutcomeResolutionPresented = false
+        for index in forwardingOperations.indices where forwardingOperations[index].status.isUnknownOutcome {
+            forwardingOperations[index].status = .acceptedByQueue
+        }
+        beginForwarding(to: roomID)
+    }
+
+    private func resendUnknownOperations() {
+        guard let roomID = state.selectedRoomID else { return }
+        let unknownItems = forwardingOperations.compactMap { operation in
+            operation.status.isUnknownOutcome ? operation.item : nil
+        }
+        _ = ledgerStore.removeStates(accountID: clientProxy.userID,
+                                     destinationRoomID: roomID,
+                                     items: unknownItems)
+        for index in forwardingOperations.indices where forwardingOperations[index].status.isUnknownOutcome {
+            forwardingOperations[index].status = .pending
+        }
+        state.bindings.isUnknownOutcomeResolutionPresented = false
+        beginForwarding(to: roomID)
     }
 
     private func cancelForwarding(dismissWhenComplete: Bool) {
@@ -263,14 +362,22 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             do {
                 if try await sendHandle.abort() {
                     forwardingOperations[index].status = .cancelled
+                    if let roomID = state.selectedRoomID,
+                       !ledgerStore.removeStates(accountID: clientProxy.userID,
+                                                 destinationRoomID: roomID,
+                                                 items: [forwardingOperations[index].item]) {
+                        MXLog.error("Failed clearing an aborted message forwarding admission.")
+                    }
                 } else {
-                    forwardingOperations[index].status = .acceptedByQueue
+                    forwardingOperations[index].status = .cancellationUnknown
+                    persistUnknownState(for: forwardingOperations[index].item)
                     unretractableCount += 1
                 }
             } catch {
                 forwardingOperations[index].status = .cancellationUnknown
+                persistUnknownState(for: forwardingOperations[index].item)
                 unretractableCount += 1
-                MXLog.error("Failed cancelling a queued forwarded message with error: \(error)")
+                MXLog.error("Failed cancelling a queued forwarded message: \(type(of: error))")
             }
         }
 
@@ -293,7 +400,31 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             }
             if shouldDismiss {
                 actionsSubject.send(.dismiss)
+            } else {
+                resetCancelledOperationsAfterSuspension()
             }
+        }
+    }
+
+    private func persistUnknownState(for item: MessageForwardingItem) {
+        guard let roomID = state.selectedRoomID else { return }
+        if !ledgerStore.setState(.unknown,
+                                 accountID: clientProxy.userID,
+                                 destinationRoomID: roomID,
+                                 item: item) {
+            MXLog.error("Failed updating an uncertain message forwarding admission.")
+        }
+    }
+
+    private func resetCancelledOperationsAfterSuspension() {
+        for index in forwardingOperations.indices where forwardingOperations[index].status.isCancelled {
+            forwardingOperations[index].status = .pending
+        }
+
+        if forwardingOperations.contains(where: \.status.isUnknownOutcome) {
+            updateProgress(isQueueing: false, isCancelling: false)
+        } else {
+            state.forwardingProgress = nil
         }
     }
 
@@ -316,6 +447,7 @@ private enum MessageForwardingOperationStatus {
     case queueingFailed
     case cancelled
     case cancellationUnknown
+    case restoredUnknown
 
     var shouldQueue: Bool {
         switch self {
@@ -345,6 +477,23 @@ private enum MessageForwardingOperationStatus {
 
     var isQueueingFailure: Bool {
         if case .queueingFailed = self {
+            true
+        } else {
+            false
+        }
+    }
+
+    var isUnknownOutcome: Bool {
+        switch self {
+        case .cancellationUnknown, .restoredUnknown:
+            true
+        default:
+            false
+        }
+    }
+
+    var isCancelled: Bool {
+        if case .cancelled = self {
             true
         } else {
             false
