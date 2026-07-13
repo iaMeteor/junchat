@@ -48,15 +48,15 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
         messageSelectionCapabilities?.id
     }
 
-    private var isBulkRedactionSelectionActive: Bool {
-        context.viewState.bulkRedactionSelectionState.isActive
+    private var isMessageSelectionActive: Bool {
+        context.viewState.messageSelectionState.isActive
     }
 
-    private var isBulkRedactionSelected: Bool {
+    private var isMessageSelected: Bool {
         guard let messageSelectionID else {
             return false
         }
-        return context.viewState.bulkRedactionSelectionState.isSelected(messageSelectionID)
+        return context.viewState.messageSelectionState.isSelected(messageSelectionID)
     }
 
     /// The base padding applied to bubbles on either side.
@@ -71,8 +71,8 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if isBulkRedactionSelectionActive {
-                bulkRedactionSelectionButton
+            if isMessageSelectionActive {
+                messageSelectionButton
             }
 
             ZStack(alignment: .trailingFirstTextBaseline) {
@@ -108,10 +108,10 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                guard isBulkRedactionSelectionActive, messageSelectionID != nil else {
+                guard isMessageSelectionActive, messageSelectionID != nil else {
                     return
                 }
-                context.send(viewAction: .toggleBulkRedactionSelection(itemID: timelineItem.id))
+                context.send(viewAction: .toggleMessageSelection(itemID: timelineItem.id))
             }
         }
         .padding(EdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8))
@@ -178,7 +178,7 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
 
     @ViewBuilder
     var messageBubbleWithActions: some View {
-        if isBulkRedactionSelectionActive {
+        if isMessageSelectionActive {
             messageBubble
                 .pinnedIndicator(isPinned: isPinned, isOutgoing: timelineItem.isOutgoing)
                 .padding(.top, messageBubbleTopPadding)
@@ -222,23 +222,23 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
         }
     }
 
-    private var bulkRedactionSelectionButton: some View {
+    private var messageSelectionButton: some View {
         Button {
             guard messageSelectionID != nil else {
                 return
             }
-            context.send(viewAction: .toggleBulkRedactionSelection(itemID: timelineItem.id))
+            context.send(viewAction: .toggleMessageSelection(itemID: timelineItem.id))
         } label: {
             ZStack {
                 Circle()
-                    .stroke(isBulkRedactionSelected ? Color.compound.borderAccentSubtle : Color.compound.borderInteractiveSecondary, lineWidth: 2)
+                    .stroke(isMessageSelected ? Color.compound.borderAccentSubtle : Color.compound.borderInteractiveSecondary, lineWidth: 2)
                     .background {
                         Circle()
-                            .fill(isBulkRedactionSelected ? Color.compound.bgActionPrimaryRest : Color.compound.bgCanvasDefault)
+                            .fill(isMessageSelected ? Color.compound.bgActionPrimaryRest : Color.compound.bgCanvasDefault)
                     }
                     .frame(width: 22, height: 22)
 
-                if isBulkRedactionSelected {
+                if isMessageSelected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.compound.iconOnSolidPrimary)

@@ -1080,7 +1080,7 @@ final class TimelineViewModelTests {
     }
 
     @Test
-    func bulkRedactionSelectionRedactsSelectedMessages() async throws {
+    func messageSelectionRedactsSelectedMessages() async throws {
         let items = [
             TextRoomTimelineItem(eventID: "bulk-1", sender: "bob"),
             TextRoomTimelineItem(eventID: "bulk-2", sender: "bob")
@@ -1090,21 +1090,21 @@ final class TimelineViewModelTests {
         viewModel.state.canCurrentUserRedactSelf = true
 
         viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
-        #expect(viewModel.state.bulkRedactionSelectionState.selectedIDs == [.eventID("bulk-1")])
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [.eventID("bulk-1")])
 
-        viewModel.process(viewAction: .toggleBulkRedactionSelection(itemID: items[1].id))
-        #expect(viewModel.state.bulkRedactionSelectionState.selectedIDs == [.eventID("bulk-1"), .eventID("bulk-2")])
+        viewModel.process(viewAction: .toggleMessageSelection(itemID: items[1].id))
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [.eventID("bulk-1"), .eventID("bulk-2")])
 
-        viewModel.process(viewAction: .confirmBulkRedactionSelection)
+        viewModel.process(viewAction: .confirmMessageRedaction)
         try await Task.sleep(for: .milliseconds(50))
 
         #expect(Set(timelineController.redactedEventOrTransactionIDs) == [.eventID("bulk-1"), .eventID("bulk-2")])
-        #expect(!viewModel.state.bulkRedactionSelectionState.isActive)
+        #expect(!viewModel.state.messageSelectionState.isActive)
         _ = viewModel
     }
 
     @Test
-    func bulkRedactionSelectionForwardsSelectedMessages() async throws {
+    func messageSelectionForwardsSelectedMessages() async throws {
         let items = [
             TextRoomTimelineItem(eventID: "forward-1", sender: "alice"),
             TextRoomTimelineItem(eventID: "forward-2", sender: "alice")
@@ -1113,26 +1113,26 @@ final class TimelineViewModelTests {
         let viewModel = makeViewModel(timelineController: timelineController)
 
         viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
-        #expect(viewModel.state.bulkRedactionSelectionState.selectedIDs == [.eventID("forward-1")])
-        #expect(viewModel.state.bulkRedactionSelectionState.canForwardSelectedMessages)
-        #expect(!viewModel.state.bulkRedactionSelectionState.canRedactSelectedMessages)
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [.eventID("forward-1")])
+        #expect(viewModel.state.messageSelectionState.canForwardSelectedMessages)
+        #expect(!viewModel.state.messageSelectionState.canRedactSelectedMessages)
 
-        viewModel.process(viewAction: .toggleBulkRedactionSelection(itemID: items[1].id))
-        #expect(viewModel.state.bulkRedactionSelectionState.selectedIDs == [.eventID("forward-1"), .eventID("forward-2")])
+        viewModel.process(viewAction: .toggleMessageSelection(itemID: items[1].id))
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [.eventID("forward-1"), .eventID("forward-2")])
 
         let deferred = deferFulfillment(viewModel.actions) { action in
             switch action {
-            case .displayMessageForwarding(let forwardingItem):
-                return forwardingItem.forwardingItems.map(\.id) == items.map(\.id)
+            case .displayMessageForwarding(let forwardingBatch):
+                return forwardingBatch.items.map(\.id) == items.map(\.id)
             default:
                 return false
             }
         }
 
-        viewModel.process(viewAction: .forwardBulkRedactionSelection)
+        viewModel.process(viewAction: .forwardMessageSelection)
         try await deferred.fulfill()
 
-        #expect(!viewModel.state.bulkRedactionSelectionState.isActive)
+        #expect(!viewModel.state.messageSelectionState.isActive)
         _ = viewModel
     }
 
@@ -1153,17 +1153,17 @@ final class TimelineViewModelTests {
         viewModel.state.canCurrentUserRedactSelf = true
 
         viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: textItem.id, action: .selectMessages))
-        viewModel.process(viewAction: .toggleBulkRedactionSelection(itemID: pollItem.id))
+        viewModel.process(viewAction: .toggleMessageSelection(itemID: pollItem.id))
 
-        #expect(viewModel.state.bulkRedactionSelectionState.selectedCount == 2)
-        #expect(!viewModel.state.bulkRedactionSelectionState.canForwardSelectedMessages)
+        #expect(viewModel.state.messageSelectionState.selectedCount == 2)
+        #expect(!viewModel.state.messageSelectionState.canForwardSelectedMessages)
         let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
             guard case .displayMessageForwarding = action else { return false }
             return true
         }
-        viewModel.process(viewAction: .forwardBulkRedactionSelection)
+        viewModel.process(viewAction: .forwardMessageSelection)
         try await noForward.fulfill()
-        #expect(viewModel.state.bulkRedactionSelectionState.selectedCount == 2)
+        #expect(viewModel.state.messageSelectionState.selectedCount == 2)
     }
 
     @Test
@@ -1175,17 +1175,17 @@ final class TimelineViewModelTests {
         let timelineController = MockTimelineController(timelineItems: items)
         let viewModel = makeViewModel(timelineController: timelineController)
         viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
-        viewModel.process(viewAction: .toggleBulkRedactionSelection(itemID: items[1].id))
+        viewModel.process(viewAction: .toggleMessageSelection(itemID: items[1].id))
         timelineController.timelineItems.removeLast()
 
         let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
             guard case .displayMessageForwarding = action else { return false }
             return true
         }
-        viewModel.process(viewAction: .forwardBulkRedactionSelection)
+        viewModel.process(viewAction: .forwardMessageSelection)
         try await noForward.fulfill()
 
-        #expect(!viewModel.state.bulkRedactionSelectionState.isActive)
+        #expect(!viewModel.state.messageSelectionState.isActive)
     }
 
     // MARK: - Helpers

@@ -104,7 +104,7 @@ class TimelineMediaPreviewViewModel: TimelineMediaPreviewViewModelType {
     private func forwardItem(itemID: TimelineItemIdentifier) async {
         guard let forwardingItem = await timelineViewModel.makeForwardingItem(for: itemID) else { return }
         state.previewControllerDriver.send(.dismissDetailsSheet)
-        actionsSubject.send(.displayMessageForwarding(forwardingItem))
+        actionsSubject.send(.displayMessageForwarding(.init(firstItem: forwardingItem)))
     }
     
     private func updateCurrentItem(_ previewItem: TimelineMediaPreviewItem) async {

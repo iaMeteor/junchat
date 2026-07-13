@@ -199,18 +199,18 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             timelineInteractionHandler.displayTimelineItemActionMenu(for: itemID)
         case .handleTimelineItemMenuAction(let itemID, let action):
             if action == .selectMessages {
-                startBulkRedactionSelection(itemID: itemID)
+                startMessageSelection(itemID: itemID)
             } else {
                 timelineInteractionHandler.handleTimelineItemMenuAction(action, itemID: itemID)
             }
-        case .toggleBulkRedactionSelection(let itemID):
-            toggleBulkRedactionSelection(itemID: itemID)
-        case .cancelBulkRedactionSelection:
-            state.bulkRedactionSelectionState = TimelineBulkRedactionSelectionState()
-        case .confirmBulkRedactionSelection:
-            confirmBulkRedactionSelection()
-        case .forwardBulkRedactionSelection:
-            forwardBulkRedactionSelection()
+        case .toggleMessageSelection(let itemID):
+            toggleMessageSelection(itemID: itemID)
+        case .cancelMessageSelection:
+            state.messageSelectionState = TimelineMessageSelectionState()
+        case .confirmMessageRedaction:
+            confirmMessageRedaction()
+        case .forwardMessageSelection:
+            forwardMessageSelection()
         case .tappedOnSenderDetails(let sender):
             handleTappedOnSenderDetails(sender: sender)
         case .displayEmojiPicker(let itemID):
@@ -679,35 +679,35 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
     }
 
-    private func startBulkRedactionSelection(itemID: TimelineItemIdentifier) {
+    private func startMessageSelection(itemID: TimelineItemIdentifier) {
         guard let capabilities = selectableMessageSelectionCapabilities(itemID: itemID) else {
             return
         }
-        var selectionState = TimelineBulkRedactionSelectionState()
+        var selectionState = TimelineMessageSelectionState()
         selectionState.insert(capabilities)
-        state.bulkRedactionSelectionState = selectionState
+        state.messageSelectionState = selectionState
     }
 
-    private func toggleBulkRedactionSelection(itemID: TimelineItemIdentifier) {
+    private func toggleMessageSelection(itemID: TimelineItemIdentifier) {
         guard let capabilities = selectableMessageSelectionCapabilities(itemID: itemID),
-              state.bulkRedactionSelectionState.isActive else {
+              state.messageSelectionState.isActive else {
             return
         }
 
-        if state.bulkRedactionSelectionState.selectedIDs.contains(capabilities.id) {
-            state.bulkRedactionSelectionState.remove(capabilities.id)
+        if state.messageSelectionState.selectedIDs.contains(capabilities.id) {
+            state.messageSelectionState.remove(capabilities.id)
         } else {
-            state.bulkRedactionSelectionState.insert(capabilities)
+            state.messageSelectionState.insert(capabilities)
         }
     }
 
-    private func confirmBulkRedactionSelection() {
-        let selectionState = state.bulkRedactionSelectionState
+    private func confirmMessageRedaction() {
+        let selectionState = state.messageSelectionState
         guard selectionState.canRedactSelectedMessages else {
             return
         }
         let selectedIDs = selectionState.selectedIDs.intersection(selectionState.redactionIDs)
-        state.bulkRedactionSelectionState = TimelineBulkRedactionSelectionState()
+        state.messageSelectionState = TimelineMessageSelectionState()
 
         Task {
             for eventOrTransactionID in selectedIDs {
@@ -716,13 +716,13 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
     }
 
-    private func forwardBulkRedactionSelection() {
-        let selectionState = state.bulkRedactionSelectionState
+    private func forwardMessageSelection() {
+        let selectionState = state.messageSelectionState
         guard selectionState.canForwardSelectedMessages else {
             return
         }
         let selectedIDs = selectionState.selectedIDs
-        state.bulkRedactionSelectionState = TimelineBulkRedactionSelectionState()
+        state.messageSelectionState = TimelineMessageSelectionState()
 
         Task {
             guard let forwardingItems = await selectedForwardingItems(selectedIDs: selectedIDs),
@@ -731,8 +731,9 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                 return
             }
 
-            let forwardingItem = firstItem.addingForwardingItems(Array(forwardingItems.dropFirst()))
-            actionsSubject.send(.displayMessageForwarding(forwardingItem: forwardingItem))
+            let forwardingBatch = MessageForwardingBatch(firstItem: firstItem,
+                                                         remainingItems: Array(forwardingItems.dropFirst()))
+            actionsSubject.send(.displayMessageForwarding(forwardingBatch: forwardingBatch))
         }
     }
 
@@ -760,17 +761,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
 
         return forwardingItems
-    }
-
-    private func selectableBulkRedactionID(itemID: TimelineItemIdentifier) -> TimelineItemIdentifier.EventOrTransactionID? {
-        guard let timelineItem = timelineController.timelineItems.firstUsingStableID(itemID),
-              let eventTimelineItem = timelineItem as? EventBasedTimelineItemProtocol else {
-            return nil
-        }
-
-        return TimelineBulkRedactionEligibility.selectableRedactionID(for: eventTimelineItem,
-                                                                      canCurrentUserRedactSelf: state.canCurrentUserRedactSelf,
-                                                                      canCurrentUserRedactOthers: state.canCurrentUserRedactOthers)
     }
 
     private func selectableMessageSelectionCapabilities(itemID: TimelineItemIdentifier) -> TimelineMessageSelectionCapabilities? {
@@ -1183,7 +1173,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private func forwardMessage(itemID: TimelineItemIdentifier) async {
         guard let forwardingItem = await makeForwardingItem(for: itemID) else { return }
-        actionsSubject.send(.displayMessageForwarding(forwardingItem: forwardingItem))
+        actionsSubject.send(.displayMessageForwarding(forwardingBatch: .init(firstItem: forwardingItem)))
     }
 
     // MARK: Pills

@@ -12,7 +12,7 @@ import SwiftUI
 typealias MessageForwardingScreenViewModelType = StateStoreViewModel<MessageForwardingScreenViewState, MessageForwardingScreenViewAction>
 
 class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, MessageForwardingScreenViewModelProtocol {
-    private let forwardingItem: MessageForwardingItem
+    private let forwardingBatch: MessageForwardingBatch
     private let clientProxy: ClientProxyProtocol
     private let roomSummaryProvider: RoomSummaryProviderProtocol
     private let userIndicatorController: UserIndicatorControllerProtocol
@@ -26,12 +26,12 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         actionsSubject.eraseToAnyPublisher()
     }
 
-    init(forwardingItem: MessageForwardingItem,
+    init(forwardingBatch: MessageForwardingBatch,
          userSession: UserSessionProtocol,
          roomSummaryProvider: RoomSummaryProviderProtocol,
          userIndicatorController: UserIndicatorControllerProtocol) {
-        self.forwardingItem = forwardingItem
-        forwardingOperations = forwardingItem.forwardingItems.map { MessageForwardingOperation(item: $0) }
+        self.forwardingBatch = forwardingBatch
+        forwardingOperations = forwardingBatch.items.map { MessageForwardingOperation(item: $0) }
         clientProxy = userSession.clientProxy
         self.roomSummaryProvider = roomSummaryProvider
         self.userIndicatorController = userIndicatorController
@@ -86,7 +86,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
 
     private func updateRooms() {
         var rooms = [MessageForwardingRoom]()
-        let sourceRoomIDs = Set(forwardingItem.forwardingItems.map(\.roomID))
+        let sourceRoomIDs = Set(forwardingBatch.items.map(\.roomID))
 
         for summary in roomSummaryProvider.roomListPublisher.value {
             if sourceRoomIDs.contains(summary.id) {

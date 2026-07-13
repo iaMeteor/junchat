@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct TimelineBulkRedactionSelectionState: Equatable {
+struct TimelineMessageSelectionState: Equatable {
     var selectedIDs = Set<TimelineItemIdentifier.EventOrTransactionID>()
     var redactionIDs = Set<TimelineItemIdentifier.EventOrTransactionID>()
     var forwardingIDs = Set<TimelineItemIdentifier.EventOrTransactionID>()
@@ -72,9 +72,9 @@ enum TimelineMessageSelectionEligibility {
             return nil
         }
 
-        let canRedact = TimelineBulkRedactionEligibility.selectableRedactionID(for: item,
-                                                                               canCurrentUserRedactSelf: canCurrentUserRedactSelf,
-                                                                               canCurrentUserRedactOthers: canCurrentUserRedactOthers) != nil
+        let canRedact = TimelineMessageRedactionEligibility.selectableRedactionID(for: item,
+                                                                                  canCurrentUserRedactSelf: canCurrentUserRedactSelf,
+                                                                                  canCurrentUserRedactOthers: canCurrentUserRedactOthers) != nil
         let canForward = item.isForwardable
 
         guard canRedact || canForward else {
@@ -85,7 +85,7 @@ enum TimelineMessageSelectionEligibility {
     }
 }
 
-enum TimelineBulkRedactionEligibility {
+enum TimelineMessageRedactionEligibility {
     static func selectableRedactionID(for item: EventBasedTimelineItemProtocol,
                                       canCurrentUserRedactSelf: Bool,
                                       canCurrentUserRedactOthers: Bool) -> TimelineItemIdentifier.EventOrTransactionID? {

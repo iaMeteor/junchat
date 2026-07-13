@@ -24,7 +24,7 @@ struct MessageForwardingScreenViewModelTests {
         let clientProxy = ClientProxyMock(.init())
         clientProxy.roomForIdentifierClosure = { .joined(JoinedRoomProxyMock(.init(id: $0))) }
 
-        viewModel = MessageForwardingScreenViewModel(forwardingItem: forwardingItem,
+        viewModel = MessageForwardingScreenViewModel(forwardingBatch: .init(firstItem: forwardingItem),
                                                      userSession: UserSessionMock(.init(clientProxy: clientProxy)),
                                                      roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
                                                      userIndicatorController: UserIndicatorControllerMock())
@@ -83,7 +83,8 @@ struct MessageForwardingScreenViewModelTests {
 
         let clientProxy = ClientProxyMock(.init())
         clientProxy.roomForIdentifierClosure = { _ in .joined(targetRoom) }
-        let viewModel = MessageForwardingScreenViewModel(forwardingItem: forwardingItem.addingForwardingItems([secondForwardingItem]),
+        let viewModel = MessageForwardingScreenViewModel(forwardingBatch: .init(firstItem: forwardingItem,
+                                                                                remainingItems: [secondForwardingItem]),
                                                          userSession: UserSessionMock(.init(clientProxy: clientProxy)),
                                                          roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
                                                          userIndicatorController: UserIndicatorControllerMock())
@@ -107,7 +108,7 @@ struct MessageForwardingScreenViewModelTests {
 
     @Test
     func partialFailureRetriesOnlyFailedItemsAndLocksTheDestination() async throws {
-        let forwardingItem = makeForwardingItem(count: 3)
+        let forwardingBatch = makeForwardingBatch(count: 3)
         let targetTimeline = TimelineProxyMock(.init())
         let results = ForwardingResultSequence([
             .success(()),
@@ -116,7 +117,7 @@ struct MessageForwardingScreenViewModelTests {
             .success(())
         ])
         targetTimeline.sendMessageEventContentClosure = { _ in results.next() }
-        let viewModel = makeViewModel(forwardingItem: forwardingItem, targetTimeline: targetTimeline)
+        let viewModel = makeViewModel(forwardingBatch: forwardingBatch, targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
 
@@ -155,7 +156,7 @@ struct MessageForwardingScreenViewModelTests {
             .success(())
         ])
         targetTimeline.sendMessageEventContentClosure = { _ in results.next() }
-        let viewModel = makeViewModel(forwardingItem: makeForwardingItem(count: 2), targetTimeline: targetTimeline)
+        let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 2), targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
 
@@ -187,7 +188,7 @@ struct MessageForwardingScreenViewModelTests {
             await sendGate.wait()
             return .success(())
         }
-        let viewModel = makeViewModel(forwardingItem: forwardingItem, targetTimeline: targetTimeline)
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem), targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
         let sent = deferFulfillment(viewModel.actions) { action in
@@ -215,7 +216,7 @@ struct MessageForwardingScreenViewModelTests {
             await sendGate.wait()
             return .success(())
         }
-        let viewModel = makeViewModel(forwardingItem: forwardingItem, targetTimeline: targetTimeline)
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem), targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
         let dismissed = deferFulfillment(viewModel.actions) { action in
@@ -238,7 +239,7 @@ struct MessageForwardingScreenViewModelTests {
     @Test
     func forwardsALargeFlatBatch() async throws {
         let targetTimeline = TimelineProxyMock(.init())
-        let viewModel = makeViewModel(forwardingItem: makeForwardingItem(count: 150), targetTimeline: targetTimeline)
+        let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 150), targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
         let sent = deferFulfillment(viewModel.actions) { action in
@@ -264,22 +265,22 @@ struct MessageForwardingScreenViewModelTests {
         }
     }
 
-    private func makeForwardingItem(count: Int) -> MessageForwardingItem {
+    private func makeForwardingBatch(count: Int) -> MessageForwardingBatch {
         let items = (1...count).map { index in
             MessageForwardingItem(id: .event(uniqueID: .init("t\(index)"), eventOrTransactionID: .eventID("t\(index)")),
                                   roomID: "1",
                                   content: .init(noHandle: .init()))
         }
-        return items[0].addingForwardingItems(Array(items.dropFirst()))
+        return .init(firstItem: items[0], remainingItems: Array(items.dropFirst()))
     }
 
-    private func makeViewModel(forwardingItem: MessageForwardingItem,
+    private func makeViewModel(forwardingBatch: MessageForwardingBatch,
                                targetTimeline: TimelineProxyProtocol) -> MessageForwardingScreenViewModel {
         let targetRoom = JoinedRoomProxyMock(.init(id: "2"))
         targetRoom.timeline = targetTimeline
         let clientProxy = ClientProxyMock(.init())
         clientProxy.roomForIdentifierClosure = { _ in .joined(targetRoom) }
-        return MessageForwardingScreenViewModel(forwardingItem: forwardingItem,
+        return MessageForwardingScreenViewModel(forwardingBatch: forwardingBatch,
                                                 userSession: UserSessionMock(.init(clientProxy: clientProxy)),
                                                 roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
                                                 userIndicatorController: UserIndicatorControllerMock())

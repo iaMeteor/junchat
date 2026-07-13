@@ -16,7 +16,7 @@ struct RoomScreen: View {
     @ObservedObject private var timelineContext: TimelineViewModelType.Context
     let composerToolbar: ComposerToolbar
     @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverEnabled
-    @State private var isBulkRedactionConfirmationPresented = false
+    @State private var isMessageRedactionConfirmationPresented = false
     @State private var showPrivacyModeBanner = false
 
     init(context: RoomScreenViewModelType.Context,
@@ -75,8 +75,8 @@ struct RoomScreen: View {
                         context.send(viewAction: .footerViewAction(action))
                     }
 
-                    if timelineContext.viewState.bulkRedactionSelectionState.isActive {
-                        bulkRedactionToolbar
+                    if timelineContext.viewState.messageSelectionState.isActive {
+                        messageSelectionToolbar
                             .background(Color.compound.bgCanvasDefault.ignoresSafeArea())
                     } else {
                         composer
@@ -95,13 +95,13 @@ struct RoomScreen: View {
             .toolbar { toolbar }
             .toolbarBackground(.visible, for: .navigationBar) // Fix the toolbar's background.
             .overlay { loadingIndicator }
-            .alert("删除消息？", isPresented: $isBulkRedactionConfirmationPresented) {
+            .alert("删除消息？", isPresented: $isMessageRedactionConfirmationPresented) {
                 Button("取消", role: .cancel) { }
                 Button("删除", role: .destructive) {
-                    timelineContext.send(viewAction: .confirmBulkRedactionSelection)
+                    timelineContext.send(viewAction: .confirmMessageRedaction)
                 }
             } message: {
-                Text("要删除选中的 \(timelineContext.viewState.bulkRedactionSelectionState.selectedCount) 条消息吗？删除后聊天室成员都将看不到原内容。")
+                Text("要删除选中的 \(timelineContext.viewState.messageSelectionState.selectedCount) 条消息吗？删除后聊天室成员都将看不到原内容。")
             }
             .alert(item: $context.alertInfo)
             .timelineMediaPreview(viewModel: $context.mediaPreviewViewModel)
@@ -230,29 +230,29 @@ struct RoomScreen: View {
         context.viewState.isPrivacyModeEnabled && showPrivacyModeBanner
     }
 
-    private var bulkRedactionToolbar: some View {
+    private var messageSelectionToolbar: some View {
         HStack(spacing: 12) {
-            Text("已选 \(timelineContext.viewState.bulkRedactionSelectionState.selectedCount) 条")
+            Text("已选 \(timelineContext.viewState.messageSelectionState.selectedCount) 条")
                 .font(.compound.bodyMDSemibold)
                 .foregroundStyle(.compound.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("取消") {
-                timelineContext.send(viewAction: .cancelBulkRedactionSelection)
+                timelineContext.send(viewAction: .cancelMessageSelection)
             }
             .buttonStyle(.compound(.tertiary, size: .medium))
 
             Button("转发") {
-                timelineContext.send(viewAction: .forwardBulkRedactionSelection)
+                timelineContext.send(viewAction: .forwardMessageSelection)
             }
             .buttonStyle(.compound(.tertiary, size: .medium))
-            .disabled(!timelineContext.viewState.bulkRedactionSelectionState.canForwardSelectedMessages)
+            .disabled(!timelineContext.viewState.messageSelectionState.canForwardSelectedMessages)
 
             Button("删除", role: .destructive) {
-                isBulkRedactionConfirmationPresented = true
+                isMessageRedactionConfirmationPresented = true
             }
             .buttonStyle(.compound(.tertiary, size: .medium))
-            .disabled(!timelineContext.viewState.bulkRedactionSelectionState.canRedactSelectedMessages)
+            .disabled(!timelineContext.viewState.messageSelectionState.canRedactSelectedMessages)
         }
         .padding(.horizontal, 16)
         .padding(.top, 10)
