@@ -367,7 +367,6 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
     static let viewModels = makeViewModels()
     static let readOnlyViewModels = makeViewModels(canSendMessage: false)
     static let tombstonedViewModels = makeViewModels(hasSuccessor: true)
-    static let messageSelectionViewModels = makeViewModels(selectedMessageID: .eventID("RoomTimelineItemFixtures.default.6"))
     static let composerViewModel = ComposerToolbarViewModel.mock()
 
     static var previews: some View {
@@ -393,13 +392,6 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
         }
         .previewDisplayName("Tombstoned")
         .snapshotPreferences(expect: tombstonedViewModels.room.context.$viewState.map(\.hasSuccessor))
-
-        ElementNavigationStack {
-            RoomScreen(context: messageSelectionViewModels.room.context,
-                       timelineContext: messageSelectionViewModels.timeline.context,
-                       composerToolbar: ComposerToolbar(context: composerViewModel.context))
-        }
-        .previewDisplayName("Selecting messages")
     }
 
     static func makeViewModels(canSendMessage: Bool = true,
@@ -408,8 +400,10 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
         let roomProxyMock = JoinedRoomProxyMock(.init(id: "stable_id",
                                                       name: "Preview room",
                                                       hasOngoingCall: true,
-                                                      successor: hasSuccessor ? .init(roomId: UUID().uuidString, reason: nil) : nil,
+                                                      successor: hasSuccessor ? .init(roomId: "!successor:example.org", reason: nil) : nil,
                                                       powerLevelsConfiguration: .init(canUserSendMessage: canSendMessage)))
+        let appSettings: AppSettings = ServiceLocator.shared.settings
+        appSettings.linkPreviewsEnabled = false
         let roomViewModel = RoomScreenViewModel.mock(roomProxyMock: roomProxyMock)
         let timelineViewModel = TimelineViewModel(roomProxy: roomProxyMock,
                                                   timelineController: MockTimelineController(),
@@ -417,9 +411,9 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
                                                   mediaPlayerProvider: MediaPlayerProviderMock(),
                                                   userIndicatorController: ServiceLocator.shared.userIndicatorController,
                                                   appMediator: AppMediatorMock.default,
-                                                  appSettings: ServiceLocator.shared.settings,
+                                                  appSettings: appSettings,
                                                   analyticsService: ServiceLocator.shared.analytics,
-                                                  emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings),
+                                                  emojiProvider: EmojiProvider(appSettings: appSettings),
                                                   linkMetadataProvider: RoomScreenPreviewLinkMetadataProvider(),
                                                   timelineControllerFactory: TimelineControllerFactoryMock(.init()))
         if let selectedMessageID {
@@ -432,6 +426,28 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
     struct ViewModels {
         let room: RoomScreenViewModelProtocol
         let timeline: TimelineViewModelProtocol
+    }
+}
+
+struct RoomMessageSelectionScreen_Previews: PreviewProvider, TestablePreview {
+    private static let selectedEventID = "RoomTimelineItemFixtures.default.6"
+    static let viewModels = RoomScreen_Previews.makeViewModels(selectedMessageID: .eventID(selectedEventID))
+    static let composerViewModel = ComposerToolbarViewModel.mock()
+
+    static var previews: some View {
+        ElementNavigationStack {
+            RoomScreen(context: viewModels.room.context,
+                       timelineContext: viewModels.timeline.context,
+                       composerToolbar: ComposerToolbar(context: composerViewModel.context))
+        }
+        .previewDisplayName("Selecting messages")
+        .snapshotPreferences(expect: viewModels.room.context.$viewState
+            .combineLatest(viewModels.timeline.context.$viewState)
+            .map { roomState, timelineState in
+                roomState.roomTitle == "Preview room" &&
+                    timelineState.messageSelectionState.selectedCount == 1 &&
+                    timelineState.timelineState.hasLoadedItem(with: selectedEventID)
+            })
     }
 }
 
