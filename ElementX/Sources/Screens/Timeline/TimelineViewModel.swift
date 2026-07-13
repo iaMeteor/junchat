@@ -688,6 +688,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         guard let capabilities = selectableMessageSelectionCapabilities(itemID: itemID) else {
             return
         }
+        cancelMessageForwardingPreparation()
         var selectionState = TimelineMessageSelectionState()
         selectionState.insert(capabilities)
         state.messageSelectionState = selectionState
@@ -699,6 +700,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             return
         }
 
+        cancelMessageForwardingPreparation()
         if state.messageSelectionState.selectedIDs.contains(capabilities.id) {
             state.messageSelectionState.remove(capabilities.id)
         } else {
@@ -711,6 +713,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         guard selectionState.canRedactSelectedMessages else {
             return
         }
+        cancelMessageForwardingPreparation()
         let selectedIDs = selectionState.selectedIDs.intersection(selectionState.redactionIDs)
         state.messageSelectionState = TimelineMessageSelectionState()
 
