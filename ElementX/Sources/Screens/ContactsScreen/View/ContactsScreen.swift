@@ -54,7 +54,7 @@ struct ContactsScreen: View {
                         ProgressView()
                             .padding(.vertical, 12)
                             .frame(maxWidth: .infinity)
-                            .accessibilityLabel("正在刷新通讯录")
+                            .accessibilityLabel(UntranslatedL10n.a11yContactsRefreshing)
                     } else if context.viewState.hasLoadError {
                         loadErrorView
                             .padding(.vertical, 12)
@@ -78,12 +78,12 @@ struct ContactsScreen: View {
 
     private var loadErrorView: some View {
         VStack(spacing: 12) {
-            Text("通讯录加载失败，请稍后重试。")
+            Text(UntranslatedL10n.screenContactsLoadError)
                 .font(.compound.bodyMD)
                 .foregroundColor(.compound.textSecondary)
                 .multilineTextAlignment(.center)
 
-            Button("重试") {
+            Button(L10n.actionRetry) {
                 context.send(viewAction: .refresh)
             }
             .buttonStyle(.compound(.primary, size: .medium))

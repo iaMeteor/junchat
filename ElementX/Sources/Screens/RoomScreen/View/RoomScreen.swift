@@ -97,13 +97,13 @@ struct RoomScreen: View {
             .toolbar { toolbar }
             .toolbarBackground(.visible, for: .navigationBar) // Fix the toolbar's background.
             .overlay { loadingIndicator }
-            .alert("删除消息？", isPresented: $isMessageRedactionConfirmationPresented) {
-                Button("取消", role: .cancel) { }
-                Button("删除", role: .destructive) {
+            .alert(UntranslatedL10n.screenRoomMessageSelectionDeleteConfirmationTitle, isPresented: $isMessageRedactionConfirmationPresented) {
+                Button(L10n.actionCancel, role: .cancel) { }
+                Button(L10n.actionDelete, role: .destructive) {
                     timelineContext.send(viewAction: .confirmMessageRedaction)
                 }
             } message: {
-                Text("要删除选中的 \(timelineContext.viewState.messageSelectionState.selectedCount) 条消息吗？删除后聊天室成员都将看不到原内容。")
+                Text(UntranslatedL10n.screenRoomMessageSelectionDeleteConfirmation(timelineContext.viewState.messageSelectionState.selectedCount))
             }
             .alert(item: $context.alertInfo)
             .timelineMediaPreview(viewModel: $context.mediaPreviewViewModel)
@@ -238,23 +238,23 @@ struct RoomScreen: View {
 
     private var messageSelectionToolbar: some View {
         HStack(spacing: 12) {
-            Text("已选 \(timelineContext.viewState.messageSelectionState.selectedCount) 条")
+            Text(UntranslatedL10n.screenRoomMessageSelectionSelectedCount(timelineContext.viewState.messageSelectionState.selectedCount))
                 .font(.compound.bodyMDSemibold)
                 .foregroundStyle(.compound.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button("取消") {
+            Button(L10n.actionCancel) {
                 timelineContext.send(viewAction: .cancelMessageSelection)
             }
             .buttonStyle(.compound(.tertiary, size: .medium))
 
-            Button("转发") {
+            Button(L10n.actionForward) {
                 timelineContext.send(viewAction: .forwardMessageSelection)
             }
             .buttonStyle(.compound(.tertiary, size: .medium))
             .disabled(!timelineContext.viewState.messageSelectionState.canForwardSelectedMessages)
 
-            Button("删除", role: .destructive) {
+            Button(L10n.actionDelete, role: .destructive) {
                 isMessageRedactionConfirmationPresented = true
             }
             .buttonStyle(.compound(.tertiary, size: .medium))

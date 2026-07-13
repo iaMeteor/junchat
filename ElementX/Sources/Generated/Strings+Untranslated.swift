@@ -10,6 +10,8 @@ import Foundation
 // swiftlint:disable explicit_type_interface function_parameter_count identifier_name line_length
 // swiftlint:disable nesting type_body_length type_name vertical_whitespace_opening_braces
 internal enum UntranslatedL10n {
+  /// Refreshing contacts
+  internal static var a11yContactsRefreshing: String { return UntranslatedL10n.tr("Untranslated", "a11y_contacts_refreshing") }
   /// Select message
   internal static var a11yMessageSelectionLabel: String { return UntranslatedL10n.tr("Untranslated", "a11y_message_selection_label") }
   /// Not selected
@@ -26,6 +28,8 @@ internal enum UntranslatedL10n {
   internal static var cryptoHistorySharingConfirmStartChatDialogTitle: String { return UntranslatedL10n.tr("Untranslated", "crypto_history_sharing_confirm_start_chat_dialog_title") }
   /// Don’t show again
   internal static var identityConfirmationDontShowAgain: String { return UntranslatedL10n.tr("Untranslated", "identity_confirmation_dont_show_again") }
+  /// Contacts couldn't be loaded. Try again later.
+  internal static var screenContactsLoadError: String { return UntranslatedL10n.tr("Untranslated", "screen_contacts_load_error") }
   /// Added to send queue
   internal static var screenMessageForwardingAddedToSendQueue: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_added_to_send_queue") }
   /// Adding
@@ -54,6 +58,16 @@ internal enum UntranslatedL10n {
   internal static var screenMessageForwardingSendAgain: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_send_again") }
   /// Some selected messages are no longer available. Select them again and try forwarding.
   internal static var screenRoomMessageSelectionChangedError: String { return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_changed_error") }
+  /// Plural format key: "%#@VARIABLE@"
+  internal static func screenRoomMessageSelectionDeleteConfirmation(_ p1: Int) -> String {
+    return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_delete_confirmation", p1)
+  }
+  /// Delete messages?
+  internal static var screenRoomMessageSelectionDeleteConfirmationTitle: String { return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_delete_confirmation_title") }
+  /// Plural format key: "%#@VARIABLE@"
+  internal static func screenRoomMessageSelectionSelectedCount(_ p1: Int) -> String {
+    return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_selected_count", p1)
+  }
   /// Clear all data currently stored on this device?
   /// Sign in again to access your account data and messages.
   internal static var softLogoutClearDataDialogContent: String { return UntranslatedL10n.tr("Untranslated", "soft_logout_clear_data_dialog_content") }

@@ -1,3 +1,4 @@
+"a11y_contacts_refreshing" = "正在刷新通讯录";
 "a11y_message_selection_label" = "选择消息";
 "a11y_message_selection_not_selected" = "未选择";
 "a11y_message_selection_selected" = "已选择";
@@ -6,6 +7,7 @@
 "crypto_history_sharing_confirm_start_chat_dialog_content" = "你当前还没有与此人聊天。继续前请确认是否邀请对方。";
 "crypto_history_sharing_confirm_start_chat_dialog_title" = "开始与这个新联系人聊天？";
 "identity_confirmation_dont_show_again" = "不再提醒";
+"screen_contacts_load_error" = "通讯录加载失败，请稍后重试。";
 "screen_message_forwarding_added_to_send_queue" = "已加入发送队列";
 "screen_message_forwarding_adding" = "加入中";
 "screen_message_forwarding_adding_to_send_queue" = "正在加入发送队列";
@@ -18,6 +20,7 @@
 "screen_message_forwarding_review" = "查看";
 "screen_message_forwarding_send_again" = "再次发送";
 "screen_room_message_selection_changed_error" = "部分所选消息已不可用，请重新选择后再转发。";
+"screen_room_message_selection_delete_confirmation_title" = "删除消息？";
 "soft_logout_clear_data_dialog_content" = "要清除此设备上当前存储的所有数据吗？\n重新登录后可访问你的账号数据和消息。";
 "soft_logout_clear_data_dialog_title" = "清除数据";
 "soft_logout_clear_data_notice" = "警告：你的个人数据（包括加密密钥）仍存储在此设备上。\n\n如果你已不再使用此设备，或想登录其他账号，请清除这些数据。";
