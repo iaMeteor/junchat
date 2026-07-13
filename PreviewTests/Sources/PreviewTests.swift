@@ -126,7 +126,8 @@ struct PreviewTests {
     }
 
     private var languageCode: String {
-        Locale.current.language.languageCode?.identifier ?? ""
+        guard let preferredLanguage = Locale.preferredLanguages.first else { return "" }
+        return Locale(identifier: preferredLanguage).language.languageCode?.identifier ?? ""
     }
 
     private var regionCode: String {
