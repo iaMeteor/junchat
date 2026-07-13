@@ -37,6 +37,30 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     @Test
+    func sendingPresentationTakesPrecedenceOverEarlierFailures() {
+        let progress = MessageForwardingProgress(totalCount: 3,
+                                                 sentCount: 1,
+                                                 failedCount: 1,
+                                                 isSending: true)
+
+        #expect(progress.statusTitle == L10n.commonSending)
+        #expect(progress.sendButtonTitle == L10n.commonSending)
+        #expect(!progress.showsFailure)
+    }
+
+    @Test
+    func completedAttemptPresentsFailureAndRetry() {
+        let progress = MessageForwardingProgress(totalCount: 3,
+                                                 sentCount: 2,
+                                                 failedCount: 1,
+                                                 isSending: false)
+
+        #expect(progress.statusTitle == L10n.commonSendingFailed)
+        #expect(progress.sendButtonTitle == L10n.actionRetry)
+        #expect(progress.showsFailure)
+    }
+
+    @Test
     mutating func roomSelection() {
         context.send(viewAction: .selectRoom(roomID: "2"))
         #expect(context.viewState.selectedRoomID == "2")

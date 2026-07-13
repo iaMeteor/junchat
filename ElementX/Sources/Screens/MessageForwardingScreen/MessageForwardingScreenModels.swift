@@ -42,6 +42,30 @@ struct MessageForwardingProgress: Equatable {
     let sentCount: Int
     let failedCount: Int
     let isSending: Bool
+
+    var statusTitle: String {
+        if isSending {
+            L10n.commonSending
+        } else if failedCount > 0 {
+            L10n.commonSendingFailed
+        } else {
+            L10n.commonSent
+        }
+    }
+
+    var sendButtonTitle: String {
+        if isSending {
+            L10n.commonSending
+        } else if failedCount > 0 {
+            L10n.actionRetry
+        } else {
+            L10n.actionSend
+        }
+    }
+
+    var showsFailure: Bool {
+        !isSending && failedCount > 0
+    }
 }
 
 struct MessageForwardingScreenViewStateBindings {

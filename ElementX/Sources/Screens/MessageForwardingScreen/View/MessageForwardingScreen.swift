@@ -41,8 +41,8 @@ struct MessageForwardingScreen: View {
                             if progress.isSending {
                                 ProgressView()
                             }
-                            Text(progress.failedCount > 0 ? L10n.commonSendingFailed : progress.isSending ? L10n.commonSending : L10n.commonSent)
-                                .foregroundStyle(progress.failedCount > 0 ? Color.compound.textCriticalPrimary : Color.compound.textPrimary)
+                            Text(progress.statusTitle)
+                                .foregroundStyle(progress.showsFailure ? Color.compound.textCriticalPrimary : Color.compound.textPrimary)
                         }
 
                         ProgressView(value: Double(progress.sentCount), total: Double(progress.totalCount))
@@ -61,7 +61,7 @@ struct MessageForwardingScreen: View {
                 }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button(context.viewState.forwardingProgress?.failedCount ?? 0 > 0 ? L10n.actionRetry : L10n.actionSend) {
+                Button(context.viewState.forwardingProgress?.sendButtonTitle ?? L10n.actionSend) {
                     context.send(viewAction: .send)
                 }
                 .disabled(!context.viewState.canSend)
@@ -111,7 +111,38 @@ private struct MessageForwardingListRow: View {
 // MARK: - Previews
 
 struct MessageForwardingScreen_Previews: PreviewProvider, TestablePreview {
+    static let initialViewModel = makeViewModel()
+    static let sendingViewModel = makeViewModel(selectedRoomID: "2",
+                                                progress: .init(totalCount: 3, sentCount: 1, failedCount: 1, isSending: true))
+    static let partiallyFailedViewModel = makeViewModel(selectedRoomID: "2",
+                                                        progress: .init(totalCount: 3, sentCount: 2, failedCount: 1, isSending: false))
+    static let fullyFailedViewModel = makeViewModel(selectedRoomID: "2",
+                                                    progress: .init(totalCount: 3, sentCount: 0, failedCount: 3, isSending: false))
+
     static var previews: some View {
+        ElementNavigationStack {
+            MessageForwardingScreen(context: initialViewModel.context)
+        }
+        .previewDisplayName("Initial")
+
+        ElementNavigationStack {
+            MessageForwardingScreen(context: sendingViewModel.context)
+        }
+        .previewDisplayName("Sending with an earlier failure")
+
+        ElementNavigationStack {
+            MessageForwardingScreen(context: partiallyFailedViewModel.context)
+        }
+        .previewDisplayName("Partially failed and locked")
+
+        ElementNavigationStack {
+            MessageForwardingScreen(context: fullyFailedViewModel.context)
+        }
+        .previewDisplayName("Fully failed and unlocked")
+    }
+
+    static func makeViewModel(selectedRoomID: String? = nil,
+                              progress: MessageForwardingProgress? = nil) -> MessageForwardingScreenViewModel {
         let summaryProvider = RoomSummaryProviderMock(.init(state: .loaded(.mockRooms)))
         let viewModel = MessageForwardingScreenViewModel(forwardingBatch: .init(firstItem: .init(id: .randomEvent,
                                                                                                  roomID: "",
@@ -119,9 +150,8 @@ struct MessageForwardingScreen_Previews: PreviewProvider, TestablePreview {
                                                          userSession: UserSessionMock(.init()),
                                                          roomSummaryProvider: summaryProvider,
                                                          userIndicatorController: UserIndicatorControllerMock())
-        
-        ElementNavigationStack {
-            MessageForwardingScreen(context: viewModel.context)
-        }
+        viewModel.state.selectedRoomID = selectedRoomID
+        viewModel.state.forwardingProgress = progress
+        return viewModel
     }
 }
