@@ -357,6 +357,7 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
     static let viewModels = makeViewModels()
     static let readOnlyViewModels = makeViewModels(canSendMessage: false)
     static let tombstonedViewModels = makeViewModels(hasSuccessor: true)
+    static let messageSelectionViewModels = makeViewModels(selectedMessageID: .eventID("RoomTimelineItemFixtures.default.6"))
     static let composerViewModel = ComposerToolbarViewModel.mock()
 
     static var previews: some View {
@@ -382,9 +383,18 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
         }
         .previewDisplayName("Tombstoned")
         .snapshotPreferences(expect: tombstonedViewModels.room.context.$viewState.map(\.hasSuccessor))
+
+        ElementNavigationStack {
+            RoomScreen(context: messageSelectionViewModels.room.context,
+                       timelineContext: messageSelectionViewModels.timeline.context,
+                       composerToolbar: ComposerToolbar(context: composerViewModel.context))
+        }
+        .previewDisplayName("Selecting messages")
     }
 
-    static func makeViewModels(canSendMessage: Bool = true, hasSuccessor: Bool = false) -> ViewModels {
+    static func makeViewModels(canSendMessage: Bool = true,
+                               hasSuccessor: Bool = false,
+                               selectedMessageID: TimelineItemIdentifier.EventOrTransactionID? = nil) -> ViewModels {
         let roomProxyMock = JoinedRoomProxyMock(.init(id: "stable_id",
                                                       name: "Preview room",
                                                       hasOngoingCall: true,
@@ -400,8 +410,11 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
                                                   appSettings: ServiceLocator.shared.settings,
                                                   analyticsService: ServiceLocator.shared.analytics,
                                                   emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings),
-                                                  linkMetadataProvider: LinkMetadataProvider(),
+                                                  linkMetadataProvider: RoomScreenPreviewLinkMetadataProvider(),
                                                   timelineControllerFactory: TimelineControllerFactoryMock(.init()))
+        if let selectedMessageID {
+            timelineViewModel.state.messageSelectionState = .init(selectedIDs: [selectedMessageID])
+        }
 
         return .init(room: roomViewModel, timeline: timelineViewModel)
     }
@@ -409,5 +422,13 @@ struct RoomScreen_Previews: PreviewProvider, TestablePreview {
     struct ViewModels {
         let room: RoomScreenViewModelProtocol
         let timeline: TimelineViewModelProtocol
+    }
+}
+
+private final class RoomScreenPreviewLinkMetadataProvider: LinkMetadataProviderProtocol {
+    let metadataItems = [URL: LinkMetadataProviderItem]()
+
+    func fetchMetadataFor(url: URL) async -> Result<LinkMetadataProviderItem, Error> {
+        .failure(URLError(.notConnectedToInternet))
     }
 }

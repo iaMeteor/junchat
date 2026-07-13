@@ -248,6 +248,9 @@ struct TimelineItemBubbledStylerView<Content: View>: View {
             .opacity(messageSelectionID == nil ? 0.35 : 1)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(UntranslatedL10n.a11yMessageSelectionLabel)
+        .accessibilityValue(isMessageSelected ? UntranslatedL10n.a11yMessageSelectionSelected : UntranslatedL10n.a11yMessageSelectionNotSelected)
+        .accessibilityAddTraits(isMessageSelected ? .isSelected : [])
         .disabled(messageSelectionID == nil)
     }
 
