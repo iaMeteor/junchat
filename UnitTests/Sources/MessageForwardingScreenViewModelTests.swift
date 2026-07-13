@@ -301,6 +301,51 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     @Test
+    func stoppingAfterAPartialQueueFailureRetainsCancellationUntilAbortCompletes() async throws {
+        let abortGate = ForwardingSendGate()
+        defer { abortGate.open() }
+        let cancellationLifecycle = ForwardingCancellationLifecycle()
+        var sendHandle: SendHandleSDKMock? = SendHandleSDKMock()
+        sendHandle?.abortClosure = {
+            cancellationLifecycle.markAbortStarted()
+            await abortGate.wait()
+            cancellationLifecycle.markAbortCompleted()
+            return true
+        }
+        weak var weakSendHandle = sendHandle
+        let targetTimeline = TimelineProxyMock(.init())
+        let results = try ForwardingResultSequence([
+            .success(#require(sendHandle)),
+            .failure(.failedRedacting)
+        ])
+        targetTimeline.queueMessageEventContentClosure = { _ in results.next() }
+        var viewModel: MessageForwardingScreenViewModel? = makeViewModel(forwardingBatch: makeForwardingBatch(count: 2),
+                                                                         targetTimeline: targetTimeline)
+        weak var weakViewModel = viewModel
+        let context = try #require(viewModel?.context)
+        context.send(viewAction: .selectRoom(roomID: "2"))
+
+        let partiallyQueued = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 1
+        }
+        context.send(viewAction: .send)
+        try await partiallyQueued.fulfill()
+
+        sendHandle = nil
+        viewModel?.stop()
+        viewModel = nil
+
+        try await waitForCondition { cancellationLifecycle.didStartAbort }
+        #expect(weakViewModel != nil)
+        #expect(weakSendHandle != nil)
+        #expect(!cancellationLifecycle.didCompleteAbort)
+
+        abortGate.open()
+        try await waitForCondition { cancellationLifecycle.didCompleteAbort }
+        try await waitForCondition { weakViewModel == nil && weakSendHandle == nil }
+    }
+
+    @Test
     func cancellingAnInFlightForwardDoesNotNavigateAfterDismissal() async throws {
         let targetTimeline = TimelineProxyMock(.init())
         let sendGate = ForwardingSendGate()
@@ -477,10 +522,21 @@ struct MessageForwardingScreenViewModelTests {
         }
         #expect(handle.abortCallsCount == count)
     }
+
+    private func waitForCondition(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 {
+            if condition() {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw ForwardingTestError.timedOut
+    }
 }
 
 private enum ForwardingTestError: Error {
     case sendFailed
+    case timedOut
 }
 
 private final class ForwardingResultSequence: @unchecked Sendable {
@@ -523,5 +579,35 @@ private final class ForwardingSendGate: @unchecked Sendable {
         self.continuations.removeAll()
         lock.unlock()
         continuations.forEach { $0.resume() }
+    }
+}
+
+private final class ForwardingCancellationLifecycle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var abortStarted = false
+    private var abortCompleted = false
+
+    var didStartAbort: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return abortStarted
+    }
+
+    var didCompleteAbort: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return abortCompleted
+    }
+
+    func markAbortStarted() {
+        lock.lock()
+        abortStarted = true
+        lock.unlock()
+    }
+
+    func markAbortCompleted() {
+        lock.lock()
+        abortCompleted = true
+        lock.unlock()
     }
 }

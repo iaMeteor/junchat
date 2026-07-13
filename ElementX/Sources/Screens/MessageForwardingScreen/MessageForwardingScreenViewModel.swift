@@ -247,8 +247,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         }
 
         updateProgress(isQueueing: false, isCancelling: true)
-        forwardTask = Task { [weak self] in
-            guard let self else { return }
+        forwardTask = Task { [self] in
             let outcome = await cancelQueuedOperations()
             forwardTask = nil
             handleForwardingOutcome(outcome)
