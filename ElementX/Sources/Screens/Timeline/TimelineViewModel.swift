@@ -37,7 +37,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private let analyticsService: AnalyticsService
     private let emojiProvider: EmojiProviderProtocol
     private let timelineControllerFactory: TimelineControllerFactoryProtocol
-    private let privacyMessageLifetime: Duration
     private let privacyModeAuthorityTimeout: Duration
 
     private let timelineInteractionHandler: TimelineInteractionHandler
@@ -53,7 +52,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private var paginateBackwardsTask: Task<Void, Never>?
     private var paginateForwardsTask: Task<Void, Never>?
-    private var pendingPrivacyMessageBodies = [String]()
 
     init(roomProxy: JoinedRoomProxyProtocol,
          focussedEventID: String? = nil,
@@ -67,7 +65,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
          emojiProvider: EmojiProviderProtocol,
          linkMetadataProvider: LinkMetadataProviderProtocol,
          timelineControllerFactory: TimelineControllerFactoryProtocol,
-         privacyMessageLifetime: Duration = .seconds(180),
          privacyModeAuthorityTimeout: Duration = .seconds(1)) {
         self.roomProxy = roomProxy
         self.timelineController = timelineController
@@ -79,7 +76,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         self.appMediator = appMediator
         self.emojiProvider = emojiProvider
         self.timelineControllerFactory = timelineControllerFactory
-        self.privacyMessageLifetime = privacyMessageLifetime
         self.privacyModeAuthorityTimeout = privacyModeAuthorityTimeout
 
         let voiceMessageRecorder = VoiceMessageRecorder(audioRecorder: AudioRecorder(), mediaPlayerProvider: mediaPlayerProvider)
@@ -850,23 +846,19 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
 
         actionsSubject.send(.composer(action: .clear))
-        var shouldRedactSentMessage = false
-        var privacyModeEnabled = false
 
         switch mode {
         case .reply(let eventID, _, _):
-            guard let resolvedPrivacyModeEnabled = await resolvePrivacyModeEnabled() else {
+            guard await resolvePrivacyModeEnabled() != nil else {
                 return
             }
             guard !Task.isCancelled else {
                 return
             }
-            privacyModeEnabled = resolvedPrivacyModeEnabled
             await timelineController.sendMessage(message,
                                                  html: html,
                                                  inReplyToEventID: eventID,
                                                  intentionalMentions: intentionalMentions)
-            shouldRedactSentMessage = true
         case .edit(let originalEventOrTransactionID, .default):
             await timelineController.edit(originalEventOrTransactionID,
                                           message: message,
@@ -883,25 +875,19 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             case .join:
                 await handleJoinCommand(message: message)
             case .none:
-                guard let resolvedPrivacyModeEnabled = await resolvePrivacyModeEnabled() else {
+                guard await resolvePrivacyModeEnabled() != nil else {
                     return
                 }
                 guard !Task.isCancelled else {
                     return
                 }
-                privacyModeEnabled = resolvedPrivacyModeEnabled
                 await timelineController.sendMessage(message,
                                                      html: html,
                                                      inReplyToEventID: nil,
                                                      intentionalMentions: intentionalMentions)
-                shouldRedactSentMessage = true
             }
         case .recordVoiceMessage, .previewVoiceMessage:
             fatalError("invalid composer mode.")
-        }
-
-        if shouldRedactSentMessage, privacyModeEnabled {
-            trackPrivacyControlledMessage(for: message)
         }
 
         scrollToBottom()
@@ -956,29 +942,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
     }
 
-    private func trackPrivacyControlledMessage(for message: String) {
-        pendingPrivacyMessageBodies.append(message)
-        refreshPrivacyControlledTimelineItemIDs(from: timelineController.timelineItems)
-
-        Task { [weak self, privacyMessageLifetime] in
-            try? await Task.sleep(for: privacyMessageLifetime)
-            guard !Task.isCancelled else {
-                return
-            }
-            await MainActor.run {
-                self?.removePendingPrivacyMessage(body: message)
-                self?.refreshPrivacyControlledTimelineItemIDs(from: self?.timelineController.timelineItems ?? [])
-            }
-        }
-    }
-
-    private func removePendingPrivacyMessage(body: String) {
-        guard let index = pendingPrivacyMessageBodies.firstIndex(of: body) else {
-            return
-        }
-        pendingPrivacyMessageBodies.remove(at: index)
-    }
-
     private func trackComposerMode(_ mode: ComposerMode) {
         var isEdit = false
         var isReply = false
@@ -1013,8 +976,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private func buildTimelineViews(timelineItems: [RoomTimelineItemProtocol], isSwitchingTimelines: Bool = false) {
         var timelineItemsDictionary = OrderedDictionary<TimelineItemIdentifier.UniqueID, RoomTimelineItemViewState>()
-
-        refreshPrivacyControlledTimelineItemIDs(from: timelineItems)
 
         timelineItems.filter { $0 is RedactedRoomTimelineItem }.forEach { timelineItem in
             // Stops the audio player when a voice message is redacted.
@@ -1064,34 +1025,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
 
         state.timelineState.itemsDictionary = timelineItemsDictionary
-    }
-
-    private func refreshPrivacyControlledTimelineItemIDs(from timelineItems: [RoomTimelineItemProtocol]) {
-        guard !pendingPrivacyMessageBodies.isEmpty else {
-            state.privacyControlledTimelineItemIDs = []
-            return
-        }
-
-        var remainingBodies = pendingPrivacyMessageBodies
-        var controlledItemIDs = Set<TimelineItemIdentifier.UniqueID>()
-
-        for timelineItem in timelineItems.reversed() {
-            guard !remainingBodies.isEmpty else {
-                break
-            }
-
-            guard let eventTimelineItem = timelineItem as? EventBasedTimelineItemProtocol,
-                  eventTimelineItem.isOutgoing,
-                  !eventTimelineItem.isRedacted,
-                  let bodyIndex = remainingBodies.firstIndex(of: eventTimelineItem.body) else {
-                continue
-            }
-
-            controlledItemIDs.insert(eventTimelineItem.id.uniqueID)
-            remainingBodies.remove(at: bodyIndex)
-        }
-
-        state.privacyControlledTimelineItemIDs = controlledItemIDs
     }
 
     private func updateViewState(item: RoomTimelineItemProtocol, groupStyle: TimelineGroupStyle) -> RoomTimelineItemViewState {
