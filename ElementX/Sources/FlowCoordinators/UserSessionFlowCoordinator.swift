@@ -86,7 +86,8 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
     init(isNewLogin: Bool,
          navigationRootCoordinator: NavigationRootCoordinator,
          appLockService: AppLockServiceProtocol,
-         flowParameters: CommonFlowParameters) {
+         flowParameters: CommonFlowParameters,
+         verificationPromptDecisionStore: VerificationPromptDecisionStoreProtocol) {
         self.navigationRootCoordinator = navigationRootCoordinator
         self.appLockService = appLockService
         self.flowParameters = flowParameters
@@ -122,7 +123,8 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
         onboardingFlowCoordinator = OnboardingFlowCoordinator(isNewLogin: isNewLogin,
                                                               appLockService: appLockService,
                                                               navigationStackCoordinator: onboardingStackCoordinator,
-                                                              flowParameters: flowParameters)
+                                                              flowParameters: flowParameters,
+                                                              verificationPromptDecisionStore: verificationPromptDecisionStore)
 
         var initialTabs: [NavigationTabCoordinator<HomeTab>.Tab] = [
             .init(coordinator: chatsSplitCoordinator, details: chatsTabDetails),
