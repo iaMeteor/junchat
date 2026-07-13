@@ -36,6 +36,10 @@ final class MessageForwardingScreenCoordinator: CoordinatorProtocol {
                                                      roomSummaryProvider: parameters.roomSummaryProvider,
                                                      userIndicatorController: parameters.userIndicatorController)
     }
+
+    init(viewModel: MessageForwardingScreenViewModelProtocol) {
+        self.viewModel = viewModel
+    }
     
     func start() {
         viewModel.actions.sink { [weak self] action in

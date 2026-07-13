@@ -20,6 +20,7 @@ class PinnedEventsTimelineFlowCoordinator: FlowCoordinatorProtocol {
     private let roomProxy: JoinedRoomProxyProtocol
     private let navigationStackCoordinator: NavigationStackCoordinator
     private let flowParameters: CommonFlowParameters
+    private let messageForwardingCoordinatorFactory: @MainActor (MessageForwardingScreenCoordinatorParameters) -> MessageForwardingScreenCoordinator
     
     private var userSession: UserSessionProtocol {
         flowParameters.userSession
@@ -34,10 +35,12 @@ class PinnedEventsTimelineFlowCoordinator: FlowCoordinatorProtocol {
     
     init(roomProxy: JoinedRoomProxyProtocol,
          navigationStackCoordinator: NavigationStackCoordinator,
-         flowParameters: CommonFlowParameters) {
+         flowParameters: CommonFlowParameters,
+         messageForwardingCoordinatorFactory: @escaping @MainActor (MessageForwardingScreenCoordinatorParameters) -> MessageForwardingScreenCoordinator = MessageForwardingScreenCoordinator.init) {
         self.roomProxy = roomProxy
         self.navigationStackCoordinator = navigationStackCoordinator
         self.flowParameters = flowParameters
+        self.messageForwardingCoordinatorFactory = messageForwardingCoordinatorFactory
     }
     
     func start(animated: Bool) {
@@ -131,7 +134,7 @@ class PinnedEventsTimelineFlowCoordinator: FlowCoordinatorProtocol {
         navigationStackCoordinator.setSheetCoordinator(stackCoordinator)
     }
     
-    private func presentMessageForwarding(with forwardingBatch: MessageForwardingBatch) {
+    func presentMessageForwarding(with forwardingBatch: MessageForwardingBatch) {
         let roomSummaryProvider = userSession.clientProxy.alternateRoomSummaryProvider
         
         let stackCoordinator = NavigationStackCoordinator()
@@ -140,7 +143,7 @@ class PinnedEventsTimelineFlowCoordinator: FlowCoordinatorProtocol {
                                                                       userSession: userSession,
                                                                       roomSummaryProvider: roomSummaryProvider,
                                                                       userIndicatorController: flowParameters.userIndicatorController)
-        let coordinator = MessageForwardingScreenCoordinator(parameters: parameters)
+        let coordinator = messageForwardingCoordinatorFactory(parameters)
         
         coordinator.actions.sink { [weak self, weak coordinator] action in
             guard let self else { return }
@@ -149,8 +152,8 @@ class PinnedEventsTimelineFlowCoordinator: FlowCoordinatorProtocol {
             case .dismiss:
                 navigationStackCoordinator.setSheetCoordinator(nil)
             case .queued(let roomID):
-                actionsSubject.send(.forwardedMessageToRoom(roomID: roomID))
                 coordinator?.confirmForwardingCompleted()
+                actionsSubject.send(.forwardedMessageToRoom(roomID: roomID))
                 navigationStackCoordinator.setSheetCoordinator(nil)
             }
         }
