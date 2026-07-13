@@ -11,6 +11,7 @@
 "screen_message_forwarding_adding_to_send_queue" = "正在加入发送队列";
 "screen_message_forwarding_cancelling" = "正在取消转发";
 "screen_message_forwarding_queue_failed" = "部分消息未能加入发送队列";
+"screen_room_message_selection_changed_error" = "部分所选消息已不可用，请重新选择后再转发。";
 "soft_logout_clear_data_dialog_content" = "要清除此设备上当前存储的所有数据吗？\n重新登录后可访问你的账号数据和消息。";
 "soft_logout_clear_data_dialog_title" = "清除数据";
 "soft_logout_clear_data_notice" = "警告：你的个人数据（包括加密密钥）仍存储在此设备上。\n\n如果你已不再使用此设备，或想登录其他账号，请清除这些数据。";

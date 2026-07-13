@@ -11,6 +11,7 @@
 "screen_message_forwarding_adding_to_send_queue" = "Adding to send queue";
 "screen_message_forwarding_cancelling" = "Cancelling forwarding";
 "screen_message_forwarding_queue_failed" = "Some messages weren't added to the send queue";
+"screen_room_message_selection_changed_error" = "Some selected messages are no longer available. Select them again and try forwarding.";
 "soft_logout_clear_data_dialog_content" = "Clear all data currently stored on this device?\nSign in again to access your account data and messages.";
 "soft_logout_clear_data_dialog_title" = "Clear data";
 "soft_logout_clear_data_notice" = "Warning: Your personal data (including encryption keys) is still stored on this device.\n\nClear it if you’re finished using this device, or want to sign in to another account.";

@@ -40,6 +40,8 @@ internal enum UntranslatedL10n {
   internal static var screenMessageForwardingCancelling: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_cancelling") }
   /// Some messages weren't added to the send queue
   internal static var screenMessageForwardingQueueFailed: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_queue_failed") }
+  /// Some selected messages are no longer available. Select them again and try forwarding.
+  internal static var screenRoomMessageSelectionChangedError: String { return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_changed_error") }
   /// Clear all data currently stored on this device?
   /// Sign in again to access your account data and messages.
   internal static var softLogoutClearDataDialogContent: String { return UntranslatedL10n.tr("Untranslated", "soft_logout_clear_data_dialog_content") }

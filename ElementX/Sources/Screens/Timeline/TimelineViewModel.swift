@@ -53,6 +53,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private var paginateBackwardsTask: Task<Void, Never>?
     private var paginateForwardsTask: Task<Void, Never>?
     private var sendMessageTasks = [UUID: Task<Void, Never>]()
+    private var prepareMessageForwardingTask: Task<Void, Never>?
+    private var messageForwardingPreparationGeneration = 0
 
     init(roomProxy: JoinedRoomProxyProtocol,
          focussedEventID: String? = nil,
@@ -160,6 +162,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     deinit {
+        prepareMessageForwardingTask?.cancel()
         for task in sendMessageTasks.values {
             task.cancel()
         }
@@ -206,6 +209,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         case .toggleMessageSelection(let itemID):
             toggleMessageSelection(itemID: itemID)
         case .cancelMessageSelection:
+            cancelMessageForwardingPreparation()
             state.messageSelectionState = TimelineMessageSelectionState()
         case .confirmMessageRedaction:
             confirmMessageRedaction()
@@ -309,8 +313,9 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     func makeForwardingItem(for itemID: TimelineItemIdentifier) async -> MessageForwardingItem? {
-        guard let content = await timelineController.messageEventContent(for: itemID) else { return nil }
-        return .init(id: itemID, roomID: roomProxy.id, content: content)
+        await Self.makeForwardingItem(for: itemID,
+                                      roomID: roomProxy.id,
+                                      timelineController: timelineController)
     }
 
     // MARK: - Private
@@ -717,31 +722,58 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     private func forwardMessageSelection() {
+        cancelMessageForwardingPreparation()
+
         let selectionState = state.messageSelectionState
         guard selectionState.canForwardSelectedMessages else {
             return
         }
         let selectedIDs = selectionState.selectedIDs
-        state.messageSelectionState = TimelineMessageSelectionState()
+        let generation = messageForwardingPreparationGeneration
+        let roomID = roomProxy.id
+        let timelineController = timelineController
 
-        Task {
-            guard let forwardingItems = await selectedForwardingItems(selectedIDs: selectedIDs),
+        prepareMessageForwardingTask = Task { [weak self] in
+            let forwardingItems = await Self.selectedForwardingItems(selectedIDs: selectedIDs,
+                                                                     roomID: roomID,
+                                                                     timelineController: timelineController)
+            guard !Task.isCancelled,
+                  let self,
+                  messageForwardingPreparationGeneration == generation else {
+                return
+            }
+            prepareMessageForwardingTask = nil
+
+            guard let forwardingItems,
                   let firstItem = forwardingItems.first else {
-                displayErrorToast(L10n.errorUnknown)
+                displayErrorToast(UntranslatedL10n.screenRoomMessageSelectionChangedError)
                 return
             }
 
             let forwardingBatch = MessageForwardingBatch(firstItem: firstItem,
                                                          remainingItems: Array(forwardingItems.dropFirst()))
+            for selectedID in selectedIDs {
+                state.messageSelectionState.remove(selectedID)
+            }
             actionsSubject.send(.displayMessageForwarding(forwardingBatch: forwardingBatch))
         }
     }
 
-    private func selectedForwardingItems(selectedIDs: Set<TimelineItemIdentifier.EventOrTransactionID>) async -> [MessageForwardingItem]? {
+    private func cancelMessageForwardingPreparation() {
+        prepareMessageForwardingTask?.cancel()
+        prepareMessageForwardingTask = nil
+        messageForwardingPreparationGeneration &+= 1
+    }
+
+    private static func selectedForwardingItems(selectedIDs: Set<TimelineItemIdentifier.EventOrTransactionID>,
+                                                roomID: String,
+                                                timelineController: TimelineControllerProtocol) async -> [MessageForwardingItem]? {
         var forwardingItems = [MessageForwardingItem]()
         var remainingIDs = selectedIDs
 
         for timelineItem in timelineController.timelineItems {
+            guard !Task.isCancelled else { return nil }
+
             guard let eventTimelineItem = timelineItem as? EventBasedTimelineItemProtocol,
                   let eventOrTransactionID = eventTimelineItem.id.eventOrTransactionID,
                   remainingIDs.remove(eventOrTransactionID) != nil else {
@@ -749,18 +781,33 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             }
 
             guard eventTimelineItem.isForwardable,
-                  let forwardingItem = await makeForwardingItem(for: eventTimelineItem.id) else {
+                  let forwardingItem = await makeForwardingItem(for: eventTimelineItem.id,
+                                                                roomID: roomID,
+                                                                timelineController: timelineController),
+                  !Task.isCancelled else {
                 return nil
             }
 
             forwardingItems.append(forwardingItem)
         }
 
-        guard remainingIDs.isEmpty, forwardingItems.count == selectedIDs.count else {
+        let currentTimelineIDs = Set(timelineController.timelineItems.compactMap { timelineItem in
+            (timelineItem as? EventBasedTimelineItemProtocol)?.id.eventOrTransactionID
+        })
+        guard remainingIDs.isEmpty,
+              forwardingItems.count == selectedIDs.count,
+              selectedIDs.isSubset(of: currentTimelineIDs) else {
             return nil
         }
 
         return forwardingItems
+    }
+
+    private static func makeForwardingItem(for itemID: TimelineItemIdentifier,
+                                           roomID: String,
+                                           timelineController: TimelineControllerProtocol) async -> MessageForwardingItem? {
+        guard let content = await timelineController.messageEventContent(for: itemID) else { return nil }
+        return .init(id: itemID, roomID: roomID, content: content)
     }
 
     private func selectableMessageSelectionCapabilities(itemID: TimelineItemIdentifier) -> TimelineMessageSelectionCapabilities? {

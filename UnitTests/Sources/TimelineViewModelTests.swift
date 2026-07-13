@@ -1166,28 +1166,6 @@ final class TimelineViewModelTests {
         #expect(viewModel.state.messageSelectionState.selectedCount == 2)
     }
 
-    @Test
-    func disappearingSelectedMessageDoesNotForwardASilentSubset() async throws {
-        let items = [
-            TextRoomTimelineItem(eventID: "visible", sender: "alice"),
-            TextRoomTimelineItem(eventID: "disappears", sender: "alice")
-        ]
-        let timelineController = MockTimelineController(timelineItems: items)
-        let viewModel = makeViewModel(timelineController: timelineController)
-        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
-        viewModel.process(viewAction: .toggleMessageSelection(itemID: items[1].id))
-        timelineController.timelineItems.removeLast()
-
-        let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
-            guard case .displayMessageForwarding = action else { return false }
-            return true
-        }
-        viewModel.process(viewAction: .forwardMessageSelection)
-        try await noForward.fulfill()
-
-        #expect(!viewModel.state.messageSelectionState.isActive)
-    }
-
     // MARK: - Helpers
 
     private func makeViewModel(roomProxy: JoinedRoomProxyProtocol? = nil,
@@ -1221,6 +1199,187 @@ final class TimelineViewModelTests {
                             appHooks: AppHooks(),
                             analyticsService: ServiceLocator.shared.analytics,
                             userIndicatorController: userIndicatorControllerMock)
+    }
+}
+
+extension TimelineViewModelTests {
+    @Test
+    func messageSelectionRemainsUntilCompleteForwardingBatchIsPrepared() async throws {
+        let items = [
+            TextRoomTimelineItem(eventID: "forward-1", sender: "alice"),
+            TextRoomTimelineItem(eventID: "forward-2", sender: "alice")
+        ]
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: items)
+        timelineController.messageEventContentClosure = { itemID in
+            guard itemID == items[1].id else {
+                return .init(noHandle: .init())
+            }
+            return await contentGate.content(for: itemID)
+        }
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
+        viewModel.process(viewAction: .toggleMessageSelection(itemID: items[1].id))
+
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == items[1].id }
+        let forwarded = deferFulfillment(viewModel.actions) { action in
+            guard case .displayMessageForwarding(let forwardingBatch) = action else { return false }
+            return forwardingBatch.items.map(\.id) == items.map(\.id)
+        }
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        #expect(viewModel.state.messageSelectionState.selectedIDs == Set(items.compactMap(\.id.eventOrTransactionID)))
+
+        contentGate.resume(itemID: items[1].id)
+        try await forwarded.fulfill()
+        #expect(!viewModel.state.messageSelectionState.isActive)
+    }
+
+    @Test
+    func newerForwardingRequestCancelsAndSupersedesStalePreparation() async throws {
+        let items = [
+            TextRoomTimelineItem(eventID: "stale", sender: "alice"),
+            TextRoomTimelineItem(eventID: "current", sender: "alice")
+        ]
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: items)
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let viewModel = makeViewModel(timelineController: timelineController)
+        var forwardedItemIDs = [[TimelineItemIdentifier]]()
+        viewModel.actions.sink { action in
+            guard case .displayMessageForwarding(let forwardingBatch) = action else { return }
+            forwardedItemIDs.append(forwardingBatch.items.map(\.id))
+        }
+        .store(in: &cancellables)
+
+        let staleContentRequested = deferFulfillment(contentGate.requests) { $0 == items[0].id }
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await staleContentRequested.fulfill()
+
+        let currentContentRequested = deferFulfillment(contentGate.requests) { $0 == items[1].id }
+        viewModel.state.messageSelectionState = .init(selectedIDs: [.eventID("current")])
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await currentContentRequested.fulfill()
+
+        let currentForwarded = deferFulfillment(viewModel.actions) { action in
+            guard case .displayMessageForwarding(let forwardingBatch) = action else { return false }
+            return forwardingBatch.items.map(\.id) == [items[1].id]
+        }
+        contentGate.resume(itemID: items[1].id)
+        try await currentForwarded.fulfill()
+
+        let staleContentCompleted = deferFulfillment(contentGate.completions) { $0 == items[0].id }
+        contentGate.resume(itemID: items[0].id)
+        try await staleContentCompleted.fulfill()
+
+        #expect(contentGate.cancelledIDs == [items[0].id])
+        #expect(forwardedItemIDs == [[items[1].id]])
+        #expect(!viewModel.state.messageSelectionState.isActive)
+    }
+
+    @Test
+    func deinitializingTimelineViewModelCancelsForwardingPreparation() async throws {
+        let item = TextRoomTimelineItem(eventID: "deinit", sender: "alice")
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        var viewModel: TimelineViewModel? = makeViewModel(timelineController: timelineController)
+        weak let weakViewModel = viewModel
+
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        viewModel?.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+        viewModel?.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        viewModel = nil
+        await Task.yield()
+        let wasDeinitializedWhileContentWasSuspended = weakViewModel == nil
+
+        let contentCompleted = deferFulfillment(contentGate.completions) { $0 == item.id }
+        contentGate.resume(itemID: item.id)
+        try await contentCompleted.fulfill()
+
+        #expect(wasDeinitializedWhileContentWasSuspended)
+        #expect(contentGate.cancelledIDs == [item.id])
+    }
+
+    @Test
+    func disappearingSelectedMessageRetainsSelectionAndShowsAnError() async throws {
+        let items = [
+            TextRoomTimelineItem(eventID: "visible", sender: "alice"),
+            TextRoomTimelineItem(eventID: "disappears", sender: "alice")
+        ]
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: items)
+        timelineController.messageEventContentClosure = { itemID in
+            guard itemID == items[0].id else {
+                return .init(noHandle: .init())
+            }
+            return await contentGate.content(for: itemID)
+        }
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
+        viewModel.process(viewAction: .toggleMessageSelection(itemID: items[1].id))
+
+        var forwardingActionCount = 0
+        viewModel.actions.sink { action in
+            guard case .displayMessageForwarding = action else { return }
+            forwardingActionCount += 1
+        }
+        .store(in: &cancellables)
+        let indicators = PassthroughSubject<UserIndicator, Never>()
+        var displayedError: UserIndicator?
+        userIndicatorControllerMock.submitIndicatorDelayClosure = { indicator, _ in
+            displayedError = indicator
+            indicators.send(indicator)
+        }
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == items[0].id }
+        let errorDisplayed = deferFulfillment(indicators) { $0.id == "RoomScreenToastError" }
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        #expect(viewModel.state.messageSelectionState.selectedIDs == Set(items.compactMap(\.id.eventOrTransactionID)))
+
+        timelineController.timelineItems.removeLast()
+        contentGate.resume(itemID: items[0].id)
+        try await errorDisplayed.fulfill()
+
+        #expect(forwardingActionCount == 0)
+        #expect(displayedError?.title == UntranslatedL10n.screenRoomMessageSelectionChangedError)
+        #expect(displayedError?.title != L10n.errorUnknown)
+        #expect(viewModel.state.messageSelectionState.selectedIDs == Set(items.compactMap(\.id.eventOrTransactionID)))
+    }
+}
+
+@MainActor
+private final class MessageEventContentGate {
+    let requests = PassthroughSubject<TimelineItemIdentifier, Never>()
+    let completions = PassthroughSubject<TimelineItemIdentifier, Never>()
+    private(set) var cancelledIDs = Set<TimelineItemIdentifier>()
+
+    private var continuations = [TimelineItemIdentifier: CheckedContinuation<RoomMessageEventContentWithoutRelation?, Never>]()
+
+    func content(for itemID: TimelineItemIdentifier) async -> RoomMessageEventContentWithoutRelation? {
+        let content = await withCheckedContinuation { continuation in
+            continuations[itemID] = continuation
+            requests.send(itemID)
+        }
+
+        if Task.isCancelled {
+            cancelledIDs.insert(itemID)
+        }
+        completions.send(itemID)
+        return content
+    }
+
+    func resume(itemID: TimelineItemIdentifier) {
+        continuations.removeValue(forKey: itemID)?.resume(returning: .init(noHandle: .init()))
     }
 }
 

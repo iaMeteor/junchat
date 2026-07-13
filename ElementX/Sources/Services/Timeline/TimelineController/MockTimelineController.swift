@@ -147,8 +147,13 @@ class MockTimelineController: TimelineControllerProtocol {
 
     func unpin(eventID: String) async { }
 
-    func messageEventContent(for itemID: TimelineItemIdentifier) -> RoomMessageEventContentWithoutRelation? {
-        .init(noHandle: .init())
+    var messageEventContentClosure: ((TimelineItemIdentifier) async -> RoomMessageEventContentWithoutRelation?)?
+    func messageEventContent(for itemID: TimelineItemIdentifier) async -> RoomMessageEventContentWithoutRelation? {
+        if let messageEventContentClosure {
+            return await messageEventContentClosure(itemID)
+        }
+
+        return .init(noHandle: .init())
     }
 
     func debugInfo(for itemID: TimelineItemIdentifier) -> TimelineItemDebugInfo {
