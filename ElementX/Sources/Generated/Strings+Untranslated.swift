@@ -42,6 +42,8 @@ internal enum UntranslatedL10n {
   }
   /// Cancelling forwarding
   internal static var screenMessageForwardingCancelling: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_cancelling") }
+  /// No more messages can be forwarded safely because too many unresolved forwards are saved. Check earlier destinations and resolve an uncertain forward before trying again.
+  internal static var screenMessageForwardingCapacityExceeded: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_capacity_exceeded") }
   /// Continue without resending
   internal static var screenMessageForwardingContinueWithoutResending: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_continue_without_resending") }
   /// Some messages may already be in the send queue

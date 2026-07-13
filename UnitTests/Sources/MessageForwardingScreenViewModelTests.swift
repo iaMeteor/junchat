@@ -500,12 +500,35 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     @Test
+    func capacityRefusalDoesNotCallTheSDKAndExplainsTheSafeOutcome() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let userIndicatorController = UserIndicatorControllerMock()
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                      targetTimeline: targetTimeline,
+                                      userIndicatorController: userIndicatorController,
+                                      ledgerStore: CapacityExceededMessageForwardingLedgerStore())
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let refused = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 1
+        }
+
+        context.send(viewAction: .send)
+        try await refused.fulfill()
+
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 0)
+        #expect(userIndicatorController.submitIndicatorDelayCallsCount == 1)
+        #expect(userIndicatorController.submitIndicatorDelayReceivedArguments?.indicator.title ==
+            "无法继续安全转发，因为已保存的未确认转发过多。请先检查之前的目标聊天室并处理结果未知的转发。")
+    }
+
+    @Test
     func reconstructedAdmissionRequiresExplicitResolutionAndIsNotResent() async throws {
         let ledgerStore = InMemoryMessageForwardingLedgerStore()
         #expect(ledgerStore.setState(.admitted,
                                      accountID: RoomMemberProxyMock.mockMe.userID,
                                      destinationRoomID: "2",
-                                     item: forwardingItem))
+                                     item: forwardingItem) == .stored)
         let targetTimeline = TimelineProxyMock(.init())
         let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
                                       targetTimeline: targetTimeline,
@@ -536,7 +559,7 @@ struct MessageForwardingScreenViewModelTests {
         #expect(ledgerStore.setState(.admitted,
                                      accountID: RoomMemberProxyMock.mockMe.userID,
                                      destinationRoomID: "2",
-                                     item: forwardingItem))
+                                     item: forwardingItem) == .stored)
         let targetTimeline = TimelineProxyMock(.init())
         let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
                                       targetTimeline: targetTimeline,
@@ -756,9 +779,9 @@ private final class InMemoryMessageForwardingLedgerStore: MessageForwardingLedge
     func setState(_ state: MessageForwardingLedgerState,
                   accountID: String,
                   destinationRoomID: String,
-                  item: MessageForwardingItem) -> Bool {
+                  item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
         states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)] = state
-        return true
+        return .stored
     }
 
     func removeStates(accountID: String,
@@ -768,6 +791,27 @@ private final class InMemoryMessageForwardingLedgerStore: MessageForwardingLedge
             states.removeValue(forKey: Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item))
         }
         return true
+    }
+}
+
+private final class CapacityExceededMessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
+    func state(accountID: String,
+               destinationRoomID: String,
+               item: MessageForwardingItem) -> MessageForwardingLedgerState? {
+        nil
+    }
+
+    func setState(_ state: MessageForwardingLedgerState,
+                  accountID: String,
+                  destinationRoomID: String,
+                  item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
+        .capacityExceeded
+    }
+
+    func removeStates(accountID: String,
+                      destinationRoomID: String,
+                      items: [MessageForwardingItem]) -> Bool {
+        true
     }
 }
 

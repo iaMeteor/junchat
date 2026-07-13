@@ -206,10 +206,18 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
                 return await cancelQueuedOperations()
             }
 
-            guard ledgerStore.setState(.admitting,
-                                       accountID: clientProxy.userID,
-                                       destinationRoomID: roomID,
-                                       item: forwardingOperations[index].item) else {
+            switch ledgerStore.setState(.admitting,
+                                        accountID: clientProxy.userID,
+                                        destinationRoomID: roomID,
+                                        item: forwardingOperations[index].item) {
+            case .stored:
+                break
+            case .capacityExceeded:
+                markUnqueuedOperationsAsFailed()
+                MXLog.error("Message forwarding queue admission capacity was exceeded.")
+                updateProgress(isQueueing: false, isCancelling: false)
+                return .capacityExceeded
+            case .persistenceFailed:
                 forwardingOperations[index].status = .queueingFailed
                 MXLog.error("Failed persisting message forwarding queue admission.")
                 updateProgress(isQueueing: true, isCancelling: false)
@@ -224,10 +232,10 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             switch result {
             case .success(let sendHandle):
                 forwardingOperations[index].status = .queued(sendHandle)
-                if !ledgerStore.setState(.admitted,
-                                         accountID: clientProxy.userID,
-                                         destinationRoomID: roomID,
-                                         item: forwardingOperations[index].item) {
+                if ledgerStore.setState(.admitted,
+                                        accountID: clientProxy.userID,
+                                        destinationRoomID: roomID,
+                                        item: forwardingOperations[index].item) != .stored {
                     MXLog.error("Failed updating the message forwarding admission ledger.")
                 }
             case .failure(let error):
@@ -394,6 +402,8 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             actionsSubject.send(.queued(roomID: roomID))
         case .queueingFailed:
             userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingQueueFailed))
+        case .capacityExceeded:
+            userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingCapacityExceeded))
         case .cancelled(let unretractableCount, let shouldDismiss):
             if unretractableCount > 0 {
                 userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingCancelledPartial(unretractableCount)))
@@ -408,10 +418,10 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
 
     private func persistUnknownState(for item: MessageForwardingItem) {
         guard let roomID = state.selectedRoomID else { return }
-        if !ledgerStore.setState(.unknown,
-                                 accountID: clientProxy.userID,
-                                 destinationRoomID: roomID,
-                                 item: item) {
+        if ledgerStore.setState(.unknown,
+                                accountID: clientProxy.userID,
+                                destinationRoomID: roomID,
+                                item: item) != .stored {
             MXLog.error("Failed updating an uncertain message forwarding admission.")
         }
     }
@@ -504,5 +514,6 @@ private enum MessageForwardingOperationStatus {
 private enum MessageForwardingOutcome {
     case queued(roomID: String)
     case queueingFailed
+    case capacityExceeded
     case cancelled(unretractableCount: Int, shouldDismiss: Bool)
 }

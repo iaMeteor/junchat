@@ -12,6 +12,7 @@
 "screen_message_forwarding_adding" = "加入中";
 "screen_message_forwarding_adding_to_send_queue" = "正在加入傳送佇列";
 "screen_message_forwarding_cancelling" = "正在取消轉傳";
+"screen_message_forwarding_capacity_exceeded" = "無法繼續安全轉傳，因為已儲存的未確認轉傳過多。請先檢查之前的目標聊天室並處理結果未知的轉傳。";
 "screen_message_forwarding_continue_without_resending" = "繼續，但不重新傳送";
 "screen_message_forwarding_outcome_unknown" = "部分訊息可能已在傳送佇列中";
 "screen_message_forwarding_queue_failed" = "部分訊息未能加入傳送佇列";

@@ -20,7 +20,7 @@ struct MessageForwardingLedgerStoreTests {
         #expect(store.setState(.admitted,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
-                               item: item))
+                               item: item) == .stored)
 
         store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
 
@@ -40,7 +40,7 @@ struct MessageForwardingLedgerStoreTests {
         #expect(store.setState(.admitting,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
-                               item: item))
+                               item: item) == .stored)
 
         #expect(store.state(accountID: "@bob:example.org",
                             destinationRoomID: "!destination:example.org",
@@ -64,11 +64,11 @@ struct MessageForwardingLedgerStoreTests {
         #expect(store.setState(.admitted,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
-                               item: firstItem))
+                               item: firstItem) == .stored)
         #expect(store.setState(.unknown,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
-                               item: secondItem))
+                               item: secondItem) == .stored)
 
         #expect(store.removeStates(accountID: "@alice:example.org",
                                    destinationRoomID: "!destination:example.org",
@@ -98,12 +98,84 @@ struct MessageForwardingLedgerStoreTests {
         #expect(store.setState(.admitted,
                                accountID: identifiers[0],
                                destinationRoomID: identifiers[1],
-                               item: item))
+                               item: item) == .stored)
 
         let persistedDescription = String(describing: testDefaults.userDefaults.persistentDomain(forName: testDefaults.suiteName))
         for identifier in identifiers {
             #expect(!persistedDescription.contains(identifier))
         }
+    }
+
+    @Test
+    func capacityIsAccountWideAndPersistsWithoutEvictingAdmissions() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let firstItem = makeItem(eventID: "$first")
+        let secondItem = makeItem(eventID: "$second")
+        let refusedItem = makeItem(eventID: "$refused")
+        var store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults, maximumEntryCount: 2)
+
+        #expect(store.setState(.unknown,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!first-destination:example.org",
+                               item: firstItem) == .stored)
+        #expect(store.setState(.admitted,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!second-destination:example.org",
+                               item: secondItem) == .stored)
+
+        store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults, maximumEntryCount: 2)
+
+        #expect(store.setState(.admitting,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!third-destination:example.org",
+                               item: refusedItem) == .capacityExceeded)
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!first-destination:example.org",
+                            item: firstItem) == .unknown)
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!second-destination:example.org",
+                            item: secondItem) == .admitted)
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!third-destination:example.org",
+                            item: refusedItem) == nil)
+        #expect(store.setState(.admitting,
+                               accountID: "@bob:example.org",
+                               destinationRoomID: "!third-destination:example.org",
+                               item: refusedItem) == .stored)
+    }
+
+    @Test
+    func capacityAllowsMutatingExistingAdmissionsAndRemovalFreesSpace() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults, maximumEntryCount: 1)
+        let firstItem = makeItem(eventID: "$first")
+        let secondItem = makeItem(eventID: "$second")
+
+        #expect(store.setState(.admitting,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!destination:example.org",
+                               item: firstItem) == .stored)
+        #expect(store.setState(.unknown,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!destination:example.org",
+                               item: firstItem) == .stored)
+        #expect(store.setState(.admitting,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!destination:example.org",
+                               item: secondItem) == .capacityExceeded)
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!destination:example.org",
+                            item: firstItem) == .unknown)
+
+        #expect(store.removeStates(accountID: "@alice:example.org",
+                                   destinationRoomID: "!destination:example.org",
+                                   items: [firstItem]))
+        #expect(store.setState(.admitting,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!destination:example.org",
+                               item: secondItem) == .stored)
     }
 
     private func makeItem(eventID: String, sourceRoomID: String = "!source:example.org") -> MessageForwardingItem {
