@@ -1269,7 +1269,7 @@ class RoomFlowCoordinator: FlowCoordinatorProtocol {
             switch action {
             case .dismiss:
                 navigationStackCoordinator.setSheetCoordinator(nil)
-            case .sent(let roomID):
+            case .queued(let roomID):
                 navigationStackCoordinator.setSheetCoordinator(nil)
                 // Timelines are cached - the local echo will be visible when fetching the room by its ID.
                 stateMachine.tryEvent(.startChildFlow(roomID: roomID, via: [], entryPoint: .room))

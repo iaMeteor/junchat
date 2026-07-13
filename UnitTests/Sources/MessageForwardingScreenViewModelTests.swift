@@ -9,6 +9,7 @@
 import Combine
 @testable import ElementX
 import Foundation
+import MatrixRustSDK
 import MatrixRustSDKMocks
 import Testing
 
@@ -37,27 +38,37 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     @Test
-    func sendingPresentationTakesPrecedenceOverEarlierFailures() {
+    func queueingPresentationTakesPrecedenceOverEarlierFailures() {
         let progress = MessageForwardingProgress(totalCount: 3,
-                                                 sentCount: 1,
+                                                 queuedCount: 1,
                                                  failedCount: 1,
-                                                 isSending: true)
+                                                 isQueueing: true)
 
-        #expect(progress.statusTitle == L10n.commonSending)
-        #expect(progress.sendButtonTitle == L10n.commonSending)
+        #expect(progress.statusTitle == "正在加入发送队列")
+        #expect(progress.sendButtonTitle == "加入中")
         #expect(!progress.showsFailure)
     }
 
     @Test
     func completedAttemptPresentsFailureAndRetry() {
         let progress = MessageForwardingProgress(totalCount: 3,
-                                                 sentCount: 2,
+                                                 queuedCount: 2,
                                                  failedCount: 1,
-                                                 isSending: false)
+                                                 isQueueing: false)
 
-        #expect(progress.statusTitle == L10n.commonSendingFailed)
+        #expect(progress.statusTitle == "部分消息未能加入发送队列")
         #expect(progress.sendButtonTitle == L10n.actionRetry)
         #expect(progress.showsFailure)
+    }
+
+    @Test
+    func completedAttemptDescribesQueueAcceptanceInsteadOfDelivery() {
+        let progress = MessageForwardingProgress(totalCount: 3,
+                                                 queuedCount: 3,
+                                                 failedCount: 0,
+                                                 isQueueing: false)
+
+        #expect(progress.statusTitle == "已加入发送队列")
     }
 
     @Test
@@ -84,7 +95,7 @@ struct MessageForwardingScreenViewModelTests {
 
         let deferred = deferFulfillment(viewModel.actions) { action in
             switch action {
-            case .sent(let roomID):
+            case .queued(let roomID):
                 return roomID == "2"
             default:
                 return false
@@ -117,7 +128,7 @@ struct MessageForwardingScreenViewModelTests {
 
         let deferred = deferFulfillment(viewModel.actions) { action in
             switch action {
-            case .sent(let roomID):
+            case .queued(let roomID):
                 return roomID == "2"
             default:
                 return false
@@ -127,7 +138,7 @@ struct MessageForwardingScreenViewModelTests {
         context.send(viewAction: .send)
         try await deferred.fulfill()
 
-        #expect(targetTimeline.sendMessageEventContentCallsCount == 2)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 2)
     }
 
     @Test
@@ -135,38 +146,38 @@ struct MessageForwardingScreenViewModelTests {
         let forwardingBatch = makeForwardingBatch(count: 3)
         let targetTimeline = TimelineProxyMock(.init())
         let results = ForwardingResultSequence([
-            .success(()),
+            .success(SendHandleSDKMock()),
             .failure(.failedRedacting),
-            .success(()),
-            .success(())
+            .success(SendHandleSDKMock()),
+            .success(SendHandleSDKMock())
         ])
-        targetTimeline.sendMessageEventContentClosure = { _ in results.next() }
+        targetTimeline.queueMessageEventContentClosure = { _ in results.next() }
         let viewModel = makeViewModel(forwardingBatch: forwardingBatch, targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
 
         let firstAttempt = deferFulfillment(context.$viewState) { state in
-            state.forwardingProgress?.isSending == false && state.forwardingProgress?.failedCount == 1
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 1
         }
         context.send(viewAction: .send)
         try await firstAttempt.fulfill()
 
-        #expect(targetTimeline.sendMessageEventContentCallsCount == 3)
-        #expect(context.viewState.forwardingProgress?.sentCount == 2)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 3)
+        #expect(context.viewState.forwardingProgress?.queuedCount == 2)
         #expect(context.viewState.isDestinationLocked)
 
         context.send(viewAction: .selectRoom(roomID: "3"))
         #expect(context.viewState.selectedRoomID == "2")
 
-        let sent = deferFulfillment(viewModel.actions) { action in
-            guard case .sent(roomID: "2") = action else { return false }
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
             return true
         }
         context.send(viewAction: .send)
-        try await sent.fulfill()
+        try await queued.fulfill()
 
-        #expect(targetTimeline.sendMessageEventContentCallsCount == 4)
-        #expect(context.viewState.forwardingProgress?.sentCount == 3)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 4)
+        #expect(context.viewState.forwardingProgress?.queuedCount == 3)
         #expect(context.viewState.forwardingProgress?.failedCount == 0)
     }
 
@@ -176,16 +187,16 @@ struct MessageForwardingScreenViewModelTests {
         let results = ForwardingResultSequence([
             .failure(.failedRedacting),
             .failure(.failedRedacting),
-            .success(()),
-            .success(())
+            .success(SendHandleSDKMock()),
+            .success(SendHandleSDKMock())
         ])
-        targetTimeline.sendMessageEventContentClosure = { _ in results.next() }
+        targetTimeline.queueMessageEventContentClosure = { _ in results.next() }
         let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 2), targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
 
         let firstAttempt = deferFulfillment(context.$viewState) { state in
-            state.forwardingProgress?.isSending == false && state.forwardingProgress?.failedCount == 2
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 2
         }
         context.send(viewAction: .send)
         try await firstAttempt.fulfill()
@@ -194,29 +205,29 @@ struct MessageForwardingScreenViewModelTests {
         context.send(viewAction: .selectRoom(roomID: "3"))
         #expect(context.viewState.selectedRoomID == "3")
 
-        let sent = deferFulfillment(viewModel.actions) { action in
-            guard case .sent(roomID: "3") = action else { return false }
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "3") = action else { return false }
             return true
         }
         context.send(viewAction: .send)
-        try await sent.fulfill()
+        try await queued.fulfill()
 
-        #expect(targetTimeline.sendMessageEventContentCallsCount == 4)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 4)
     }
 
     @Test
     func repeatedSendWhileInFlightStartsOneOperation() async throws {
         let targetTimeline = TimelineProxyMock(.init())
         let sendGate = ForwardingSendGate()
-        targetTimeline.sendMessageEventContentClosure = { _ in
+        targetTimeline.queueMessageEventContentClosure = { _ in
             await sendGate.wait()
-            return .success(())
+            return .success(SendHandleSDKMock())
         }
         let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem), targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
-        let sent = deferFulfillment(viewModel.actions) { action in
-            guard case .sent(roomID: "2") = action else { return false }
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
             return true
         }
 
@@ -224,21 +235,80 @@ struct MessageForwardingScreenViewModelTests {
         context.send(viewAction: .send)
         try await waitForSendCount(1, timeline: targetTimeline)
 
-        #expect(context.viewState.forwardingProgress?.isSending == true)
-        #expect(targetTimeline.sendMessageEventContentCallsCount == 1)
+        #expect(context.viewState.forwardingProgress?.isQueueing == true)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 1)
 
         sendGate.open()
-        try await sent.fulfill()
-        #expect(targetTimeline.sendMessageEventContentCallsCount == 1)
+        try await queued.fulfill()
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 1)
+    }
+
+    @Test
+    func delayedQueueFailureIsRetryableAndNeverPresentedAsQueued() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let sendGate = ForwardingSendGate()
+        targetTimeline.queueMessageEventContentClosure = { _ in
+            await sendGate.wait()
+            return .failure(.failedRedacting)
+        }
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem), targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+
+        context.send(viewAction: .send)
+        try await waitForSendCount(1, timeline: targetTimeline)
+        #expect(context.viewState.forwardingProgress?.statusTitle == "正在加入发送队列")
+
+        let failed = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 1
+        }
+        sendGate.open()
+        try await failed.fulfill()
+
+        #expect(context.viewState.forwardingProgress?.queuedCount == 0)
+        #expect(context.viewState.forwardingProgress?.statusTitle == "部分消息未能加入发送队列")
+        #expect(context.viewState.forwardingProgress?.sendButtonTitle == L10n.actionRetry)
+    }
+
+    @Test
+    func cancellingAfterAPartialQueueFailureAbortsTheRetainedHandle() async throws {
+        let sendHandle = SendHandleSDKMock()
+        sendHandle.abortReturnValue = true
+        let targetTimeline = TimelineProxyMock(.init())
+        let results = ForwardingResultSequence([
+            .success(sendHandle),
+            .failure(.failedRedacting)
+        ])
+        targetTimeline.queueMessageEventContentClosure = { _ in results.next() }
+        let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 2), targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+
+        let partiallyQueued = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isQueueing == false && state.forwardingProgress?.failedCount == 1
+        }
+        context.send(viewAction: .send)
+        try await partiallyQueued.fulfill()
+
+        let dismissed = deferFulfillment(viewModel.actions) { action in
+            guard case .dismiss = action else { return false }
+            return true
+        }
+        context.send(viewAction: .cancel)
+        try await dismissed.fulfill()
+
+        #expect(sendHandle.abortCallsCount == 1)
     }
 
     @Test
     func cancellingAnInFlightForwardDoesNotNavigateAfterDismissal() async throws {
         let targetTimeline = TimelineProxyMock(.init())
         let sendGate = ForwardingSendGate()
-        targetTimeline.sendMessageEventContentClosure = { _ in
+        let sendHandle = SendHandleSDKMock()
+        sendHandle.abortReturnValue = true
+        targetTimeline.queueMessageEventContentClosure = { _ in
             await sendGate.wait()
-            return .success(())
+            return .success(sendHandle)
         }
         let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem), targetTimeline: targetTimeline)
         let context = viewModel.context
@@ -247,17 +317,93 @@ struct MessageForwardingScreenViewModelTests {
             guard case .dismiss = action else { return false }
             return true
         }
-        let noSent = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
-            guard case .sent = action else { return false }
+        let noQueued = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .queued = action else { return false }
             return true
         }
 
         context.send(viewAction: .send)
         try await waitForSendCount(1, timeline: targetTimeline)
         context.send(viewAction: .cancel)
-        try await dismissed.fulfill()
         sendGate.open()
-        try await noSent.fulfill()
+        try await dismissed.fulfill()
+        try await noQueued.fulfill()
+        #expect(sendHandle.abortCallsCount == 1)
+    }
+
+    @Test
+    func cancellationWaitsForTheInFlightHandleToBeAbortedBeforeDismissing() async throws {
+        let sendGate = ForwardingSendGate()
+        let abortGate = ForwardingSendGate()
+        let sendHandle = SendHandleSDKMock()
+        sendHandle.abortClosure = {
+            await abortGate.wait()
+            return true
+        }
+        let sdkTimeline = TimelineSDKMock()
+        sdkTimeline.sendMsgClosure = { _ in
+            await sendGate.wait()
+            return sendHandle
+        }
+        let targetTimeline = TimelineProxy(timeline: sdkTimeline, kind: .live)
+        let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem), targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let dismissed = deferFulfillment(viewModel.actions) { action in
+            guard case .dismiss = action else { return false }
+            return true
+        }
+        let noEarlyDismiss = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .dismiss = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .send)
+        try await waitForSDKSendCount(1, timeline: sdkTimeline)
+        context.send(viewAction: .cancel)
+        sendGate.open()
+        try await waitForAbortCount(1, handle: sendHandle)
+        try await noEarlyDismiss.fulfill()
+        #expect(context.viewState.forwardingProgress?.statusTitle == "正在取消转发")
+
+        abortGate.open()
+        try await dismissed.fulfill()
+        #expect(sendHandle.abortCallsCount == 1)
+    }
+
+    @Test
+    func cancellationWarnsWhenAQueuedMessageCanNoLongerBeAborted() async throws {
+        let sendGate = ForwardingSendGate()
+        let sendHandle = SendHandleSDKMock()
+        sendHandle.abortReturnValue = false
+        let sdkTimeline = TimelineSDKMock()
+        sdkTimeline.sendMsgClosure = { _ in
+            await sendGate.wait()
+            return sendHandle
+        }
+        let targetTimeline = TimelineProxy(timeline: sdkTimeline, kind: .live)
+        let userIndicatorController = UserIndicatorControllerMock()
+        let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 2),
+                                      targetTimeline: targetTimeline,
+                                      userIndicatorController: userIndicatorController)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let dismissed = deferFulfillment(viewModel.actions) { action in
+            guard case .dismiss = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .send)
+        try await waitForSDKSendCount(1, timeline: sdkTimeline)
+        context.send(viewAction: .cancel)
+        sendGate.open()
+        try await dismissed.fulfill()
+
+        #expect(sendHandle.abortCallsCount == 1)
+        #expect(userIndicatorController.submitIndicatorDelayCallsCount == 1)
+        #expect(userIndicatorController.submitIndicatorDelayReceivedArguments?.indicator.title ==
+            "转发已停止。1 条消息已发送或无法取消。")
+        #expect(sdkTimeline.sendMsgCallsCount == 1)
     }
 
     @Test
@@ -266,15 +412,15 @@ struct MessageForwardingScreenViewModelTests {
         let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 150), targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
-        let sent = deferFulfillment(viewModel.actions) { action in
-            guard case .sent(roomID: "2") = action else { return false }
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
             return true
         }
 
         context.send(viewAction: .send)
-        try await sent.fulfill()
+        try await queued.fulfill()
 
-        #expect(targetTimeline.sendMessageEventContentCallsCount == 150)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 150)
     }
 
     @Test
@@ -283,7 +429,7 @@ struct MessageForwardingScreenViewModelTests {
         timeline.sendMsgThrowableError = ForwardingTestError.sendFailed
         let timelineProxy = TimelineProxy(timeline: timeline, kind: .live)
 
-        guard case .failure = await timelineProxy.sendMessageEventContent(.init(noHandle: .init())) else {
+        guard case .failure = await timelineProxy.queueMessageEventContent(.init(noHandle: .init())) else {
             Issue.record("Expected the SDK send failure to be propagated.")
             return
         }
@@ -299,7 +445,8 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     private func makeViewModel(forwardingBatch: MessageForwardingBatch,
-                               targetTimeline: TimelineProxyProtocol) -> MessageForwardingScreenViewModel {
+                               targetTimeline: TimelineProxyProtocol,
+                               userIndicatorController: UserIndicatorControllerProtocol? = nil) -> MessageForwardingScreenViewModel {
         let targetRoom = JoinedRoomProxyMock(.init(id: "2"))
         targetRoom.timeline = targetTimeline
         let clientProxy = ClientProxyMock(.init())
@@ -307,14 +454,28 @@ struct MessageForwardingScreenViewModelTests {
         return MessageForwardingScreenViewModel(forwardingBatch: forwardingBatch,
                                                 userSession: UserSessionMock(.init(clientProxy: clientProxy)),
                                                 roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
-                                                userIndicatorController: UserIndicatorControllerMock())
+                                                userIndicatorController: userIndicatorController ?? UserIndicatorControllerMock())
     }
 
     private func waitForSendCount(_ count: Int, timeline: TimelineProxyMock) async throws {
-        for _ in 0..<100 where timeline.sendMessageEventContentCallsCount < count {
+        for _ in 0..<100 where timeline.queueMessageEventContentCallsCount < count {
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(timeline.sendMessageEventContentCallsCount == count)
+        #expect(timeline.queueMessageEventContentCallsCount == count)
+    }
+
+    private func waitForSDKSendCount(_ count: Int, timeline: TimelineSDKMock) async throws {
+        for _ in 0..<100 where timeline.sendMsgCallsCount < count {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(timeline.sendMsgCallsCount == count)
+    }
+
+    private func waitForAbortCount(_ count: Int, handle: SendHandleSDKMock) async throws {
+        for _ in 0..<100 where handle.abortCallsCount < count {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(handle.abortCallsCount == count)
     }
 }
 
@@ -324,13 +485,13 @@ private enum ForwardingTestError: Error {
 
 private final class ForwardingResultSequence: @unchecked Sendable {
     private let lock = NSLock()
-    private var results: [Result<Void, TimelineProxyError>]
+    private var results: [Result<SendHandle, TimelineProxyError>]
 
-    init(_ results: [Result<Void, TimelineProxyError>]) {
+    init(_ results: [Result<SendHandle, TimelineProxyError>]) {
         self.results = results
     }
 
-    func next() -> Result<Void, TimelineProxyError> {
+    func next() -> Result<SendHandle, TimelineProxyError> {
         lock.lock()
         defer { lock.unlock() }
         return results.removeFirst()

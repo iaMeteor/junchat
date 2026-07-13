@@ -11,7 +11,7 @@ import MatrixRustSDK
 
 enum MessageForwardingScreenViewModelAction {
     case dismiss
-    case sent(roomID: String)
+    case queued(roomID: String)
 }
 
 struct MessageForwardingScreenViewState: BindableState {
@@ -21,11 +21,11 @@ struct MessageForwardingScreenViewState: BindableState {
     var bindings = MessageForwardingScreenViewStateBindings()
 
     var isDestinationLocked: Bool {
-        forwardingProgress?.sentCount ?? 0 > 0
+        forwardingProgress?.queuedCount ?? 0 > 0
     }
 
     var canSend: Bool {
-        guard selectedRoomID != nil, forwardingProgress?.isSending != true else {
+        guard selectedRoomID != nil, forwardingProgress?.isBusy != true else {
             return false
         }
 
@@ -33,29 +33,46 @@ struct MessageForwardingScreenViewState: BindableState {
             return true
         }
 
-        return forwardingProgress.sentCount < forwardingProgress.totalCount
+        return forwardingProgress.queuedCount < forwardingProgress.totalCount
     }
 }
 
 struct MessageForwardingProgress: Equatable {
     let totalCount: Int
-    let sentCount: Int
+    let queuedCount: Int
     let failedCount: Int
-    let isSending: Bool
+    let isQueueing: Bool
+    let isCancelling: Bool
+
+    init(totalCount: Int, queuedCount: Int, failedCount: Int, isQueueing: Bool, isCancelling: Bool = false) {
+        self.totalCount = totalCount
+        self.queuedCount = queuedCount
+        self.failedCount = failedCount
+        self.isQueueing = isQueueing
+        self.isCancelling = isCancelling
+    }
+
+    var isBusy: Bool {
+        isQueueing || isCancelling
+    }
 
     var statusTitle: String {
-        if isSending {
-            L10n.commonSending
+        if isCancelling {
+            UntranslatedL10n.screenMessageForwardingCancelling
+        } else if isQueueing {
+            UntranslatedL10n.screenMessageForwardingAddingToSendQueue
         } else if failedCount > 0 {
-            L10n.commonSendingFailed
+            UntranslatedL10n.screenMessageForwardingQueueFailed
         } else {
-            L10n.commonSent
+            UntranslatedL10n.screenMessageForwardingAddedToSendQueue
         }
     }
 
     var sendButtonTitle: String {
-        if isSending {
-            L10n.commonSending
+        if isCancelling {
+            UntranslatedL10n.screenMessageForwardingCancelling
+        } else if isQueueing {
+            UntranslatedL10n.screenMessageForwardingAdding
         } else if failedCount > 0 {
             L10n.actionRetry
         } else {
@@ -64,7 +81,7 @@ struct MessageForwardingProgress: Equatable {
     }
 
     var showsFailure: Bool {
-        !isSending && failedCount > 0
+        !isBusy && failedCount > 0
     }
 }
 

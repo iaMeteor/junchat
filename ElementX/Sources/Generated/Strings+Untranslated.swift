@@ -20,6 +20,20 @@ internal enum UntranslatedL10n {
   internal static var cryptoHistorySharingConfirmStartChatDialogTitle: String { return UntranslatedL10n.tr("Untranslated", "crypto_history_sharing_confirm_start_chat_dialog_title") }
   /// Don’t show again
   internal static var identityConfirmationDontShowAgain: String { return UntranslatedL10n.tr("Untranslated", "identity_confirmation_dont_show_again") }
+  /// Added to send queue
+  internal static var screenMessageForwardingAddedToSendQueue: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_added_to_send_queue") }
+  /// Adding
+  internal static var screenMessageForwardingAdding: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_adding") }
+  /// Adding to send queue
+  internal static var screenMessageForwardingAddingToSendQueue: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_adding_to_send_queue") }
+  /// Plural format key: "%#@VARIABLE@"
+  internal static func screenMessageForwardingCancelledPartial(_ p1: Int) -> String {
+    return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_cancelled_partial", p1)
+  }
+  /// Cancelling forwarding
+  internal static var screenMessageForwardingCancelling: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_cancelling") }
+  /// Some messages weren't added to the send queue
+  internal static var screenMessageForwardingQueueFailed: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_queue_failed") }
   /// Clear all data currently stored on this device?
   /// Sign in again to access your account data and messages.
   internal static var softLogoutClearDataDialogContent: String { return UntranslatedL10n.tr("Untranslated", "soft_logout_clear_data_dialog_content") }

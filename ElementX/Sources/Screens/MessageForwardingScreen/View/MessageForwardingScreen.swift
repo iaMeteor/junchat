@@ -19,7 +19,7 @@ struct MessageForwardingScreen: View {
                     MessageForwardingListRow(room: room,
                                              isSelected: context.viewState.selectedRoomID == room.id,
                                              context: context)
-                        .disabled(context.viewState.isDestinationLocked || context.viewState.forwardingProgress?.isSending == true)
+                        .disabled(context.viewState.isDestinationLocked || context.viewState.forwardingProgress?.isBusy == true)
                 }
                 // Replace these with ScrollView's `scrollPosition` when dropping iOS 16.
             } header: {
@@ -38,15 +38,15 @@ struct MessageForwardingScreen: View {
                 Section {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            if progress.isSending {
+                            if progress.isBusy {
                                 ProgressView()
                             }
                             Text(progress.statusTitle)
                                 .foregroundStyle(progress.showsFailure ? Color.compound.textCriticalPrimary : Color.compound.textPrimary)
                         }
 
-                        ProgressView(value: Double(progress.sentCount), total: Double(progress.totalCount))
-                            .accessibilityValue("\(progress.sentCount) / \(progress.totalCount)")
+                        ProgressView(value: Double(progress.queuedCount), total: Double(progress.totalCount))
+                            .accessibilityValue("\(progress.queuedCount) / \(progress.totalCount)")
                     }
                 }
             }
@@ -59,6 +59,7 @@ struct MessageForwardingScreen: View {
                 Button(L10n.actionCancel) {
                     context.send(viewAction: .cancel)
                 }
+                .disabled(context.viewState.forwardingProgress?.isCancelling == true)
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(context.viewState.forwardingProgress?.sendButtonTitle ?? L10n.actionSend) {
@@ -112,12 +113,12 @@ private struct MessageForwardingListRow: View {
 
 struct MessageForwardingScreen_Previews: PreviewProvider, TestablePreview {
     static let initialViewModel = makeViewModel()
-    static let sendingViewModel = makeViewModel(selectedRoomID: "2",
-                                                progress: .init(totalCount: 3, sentCount: 1, failedCount: 1, isSending: true))
+    static let queueingViewModel = makeViewModel(selectedRoomID: "2",
+                                                 progress: .init(totalCount: 3, queuedCount: 1, failedCount: 1, isQueueing: true))
     static let partiallyFailedViewModel = makeViewModel(selectedRoomID: "2",
-                                                        progress: .init(totalCount: 3, sentCount: 2, failedCount: 1, isSending: false))
+                                                        progress: .init(totalCount: 3, queuedCount: 2, failedCount: 1, isQueueing: false))
     static let fullyFailedViewModel = makeViewModel(selectedRoomID: "2",
-                                                    progress: .init(totalCount: 3, sentCount: 0, failedCount: 3, isSending: false))
+                                                    progress: .init(totalCount: 3, queuedCount: 0, failedCount: 3, isQueueing: false))
 
     static var previews: some View {
         ElementNavigationStack {
@@ -126,9 +127,9 @@ struct MessageForwardingScreen_Previews: PreviewProvider, TestablePreview {
         .previewDisplayName("Initial")
 
         ElementNavigationStack {
-            MessageForwardingScreen(context: sendingViewModel.context)
+            MessageForwardingScreen(context: queueingViewModel.context)
         }
-        .previewDisplayName("Sending with an earlier failure")
+        .previewDisplayName("Queueing with an earlier failure")
 
         ElementNavigationStack {
             MessageForwardingScreen(context: partiallyFailedViewModel.context)

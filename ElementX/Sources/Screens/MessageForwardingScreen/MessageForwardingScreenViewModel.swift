@@ -7,6 +7,7 @@
 //
 
 import Combine
+import MatrixRustSDK
 import SwiftUI
 
 typealias MessageForwardingScreenViewModelType = StateStoreViewModel<MessageForwardingScreenViewState, MessageForwardingScreenViewAction>
@@ -18,7 +19,8 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     private let userIndicatorController: UserIndicatorControllerProtocol
     private var forwardingOperations: [MessageForwardingOperation]
     private var forwardTask: Task<Void, Never>?
-    private var isStopped = false
+    private var isCancellationRequested = false
+    private var shouldDismissAfterCancellation = false
 
     private var actionsSubject: PassthroughSubject<MessageForwardingScreenViewModelAction, Never> = .init()
 
@@ -63,8 +65,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     override func process(viewAction: MessageForwardingScreenViewAction) {
         switch viewAction {
         case .cancel:
-            cancelForwarding()
-            actionsSubject.send(.dismiss)
+            cancelForwarding(dismissWhenComplete: true)
         case .send:
             startForwarding()
         case .selectRoom(let roomID):
@@ -77,7 +78,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     }
 
     func stop() {
-        cancelForwarding()
+        cancelForwarding(dismissWhenComplete: false)
         // This is a shared provider so we should reset the filtering when we are done with the view
         roomSummaryProvider.setFilter(.all(filters: []))
     }
@@ -121,7 +122,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     }
 
     private func selectRoom(_ roomID: String) {
-        guard !state.isDestinationLocked, state.forwardingProgress?.isSending != true else {
+        guard !state.isDestinationLocked, state.forwardingProgress?.isBusy != true else {
             return
         }
 
@@ -136,89 +137,170 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             return
         }
 
-        updateProgress(isSending: true)
+        isCancellationRequested = false
+        shouldDismissAfterCancellation = false
+        updateProgress(isQueueing: true, isCancelling: false)
         forwardTask = Task { [weak self] in
             guard let self else { return }
-            await forward(to: roomID)
+            let outcome = await forward(to: roomID)
             forwardTask = nil
+            handleForwardingOutcome(outcome)
         }
     }
 
-    private func forward(to roomID: String) async {
-        guard !Task.isCancelled, !isStopped else { return }
+    private func forward(to roomID: String) async -> MessageForwardingOutcome {
+        if isCancellationRequested {
+            return await cancelQueuedOperations()
+        }
 
         guard case let .joined(targetRoomProxy) = await clientProxy.roomForIdentifier(roomID) else {
-            MXLog.error("Failed retrieving room to forward to with id: \(roomID)")
-            markUnsentOperationsAsFailed()
-            finishForwardingAttempt(roomID: roomID)
-            return
-        }
-
-        for index in forwardingOperations.indices where forwardingOperations[index].status != .sent {
-            guard !Task.isCancelled, !isStopped else { return }
-
-            forwardingOperations[index].status = .sending
-            updateProgress(isSending: true)
-
-            let result = await targetRoomProxy.timeline.sendMessageEventContent(forwardingOperations[index].item.content)
-            guard !Task.isCancelled, !isStopped else { return }
-
-            switch result {
-            case .success:
-                forwardingOperations[index].status = .sent
-            case .failure(let error):
-                forwardingOperations[index].status = .failed
-                MXLog.error("Failed forwarding message with error: \(error)")
+            if isCancellationRequested {
+                return await cancelQueuedOperations()
             }
 
-            updateProgress(isSending: true)
+            MXLog.error("Failed retrieving room to forward to with id: \(roomID)")
+            markUnqueuedOperationsAsFailed()
+            return finishForwardingAttempt(roomID: roomID)
         }
 
-        finishForwardingAttempt(roomID: roomID)
-    }
+        for index in forwardingOperations.indices where forwardingOperations[index].status.shouldQueue {
+            if isCancellationRequested {
+                return await cancelQueuedOperations()
+            }
 
-    private func finishForwardingAttempt(roomID: String) {
-        guard !Task.isCancelled, !isStopped else { return }
+            forwardingOperations[index].status = .queueing
+            updateProgress(isQueueing: true, isCancelling: false)
 
-        updateProgress(isSending: false)
-        if forwardingOperations.contains(where: { $0.status == .failed }) {
-            userIndicatorController.submitIndicator(UserIndicator(title: L10n.errorSomeMessagesHaveNotBeenSent))
-        } else {
-            // Timelines are cached - the local echo will be visible when fetching the room by its ID.
-            actionsSubject.send(.sent(roomID: roomID))
+            let result = await targetRoomProxy.timeline.queueMessageEventContent(forwardingOperations[index].item.content)
+
+            switch result {
+            case .success(let sendHandle):
+                forwardingOperations[index].status = .queued(sendHandle)
+            case .failure(let error):
+                forwardingOperations[index].status = .queueingFailed
+                MXLog.error("Failed adding forwarded message to the send queue with error: \(error)")
+            }
+
+            if isCancellationRequested {
+                updateProgress(isQueueing: false, isCancelling: true)
+                return await cancelQueuedOperations()
+            }
+
+            updateProgress(isQueueing: true, isCancelling: false)
         }
+
+        return finishForwardingAttempt(roomID: roomID)
     }
 
-    private func updateProgress(isSending: Bool) {
+    private func finishForwardingAttempt(roomID: String) -> MessageForwardingOutcome {
+        updateProgress(isQueueing: false, isCancelling: false)
+        guard !forwardingOperations.contains(where: \.status.isQueueingFailure) else {
+            return .queueingFailed
+        }
+
+        for index in forwardingOperations.indices where forwardingOperations[index].status.isQueued {
+            forwardingOperations[index].status = .acceptedByQueue
+        }
+        updateProgress(isQueueing: false, isCancelling: false)
+        return .queued(roomID: roomID)
+    }
+
+    private func updateProgress(isQueueing: Bool, isCancelling: Bool) {
         state.forwardingProgress = MessageForwardingProgress(totalCount: forwardingOperations.count,
-                                                             sentCount: forwardingOperations.count { $0.status == .sent },
-                                                             failedCount: forwardingOperations.count { $0.status == .failed },
-                                                             isSending: isSending)
+                                                             queuedCount: forwardingOperations.count { $0.status.isAcceptedByQueue },
+                                                             failedCount: forwardingOperations.count { $0.status.isQueueingFailure },
+                                                             isQueueing: isQueueing,
+                                                             isCancelling: isCancelling)
     }
 
-    private func markUnsentOperationsAsFailed() {
-        for index in forwardingOperations.indices where forwardingOperations[index].status != .sent {
-            forwardingOperations[index].status = .failed
+    private func markUnqueuedOperationsAsFailed() {
+        for index in forwardingOperations.indices where forwardingOperations[index].status.shouldQueue {
+            forwardingOperations[index].status = .queueingFailed
         }
     }
 
     private func resetFailedOperations() {
         guard !state.isDestinationLocked else { return }
 
-        for index in forwardingOperations.indices where forwardingOperations[index].status == .failed {
+        for index in forwardingOperations.indices where forwardingOperations[index].status.isQueueingFailure {
             forwardingOperations[index].status = .pending
         }
         state.forwardingProgress = nil
     }
 
-    private func cancelForwarding() {
-        isStopped = true
-        forwardTask?.cancel()
-        forwardTask = nil
+    private func cancelForwarding(dismissWhenComplete: Bool) {
+        isCancellationRequested = true
+        shouldDismissAfterCancellation = shouldDismissAfterCancellation || dismissWhenComplete
 
-        if state.forwardingProgress?.isSending == true {
-            updateProgress(isSending: false)
+        if forwardTask != nil {
+            updateProgress(isQueueing: false, isCancelling: true)
+            return
         }
+
+        guard forwardingOperations.contains(where: \.status.isQueued) else {
+            let shouldDismiss = shouldDismissAfterCancellation
+            resetCancellationState()
+            if shouldDismiss {
+                actionsSubject.send(.dismiss)
+            }
+            return
+        }
+
+        updateProgress(isQueueing: false, isCancelling: true)
+        forwardTask = Task { [weak self] in
+            guard let self else { return }
+            let outcome = await cancelQueuedOperations()
+            forwardTask = nil
+            handleForwardingOutcome(outcome)
+        }
+    }
+
+    private func cancelQueuedOperations() async -> MessageForwardingOutcome {
+        var unretractableCount = 0
+
+        for index in forwardingOperations.indices {
+            guard case .queued(let sendHandle) = forwardingOperations[index].status else { continue }
+
+            do {
+                if try await sendHandle.abort() {
+                    forwardingOperations[index].status = .cancelled
+                } else {
+                    forwardingOperations[index].status = .acceptedByQueue
+                    unretractableCount += 1
+                }
+            } catch {
+                forwardingOperations[index].status = .cancellationUnknown
+                unretractableCount += 1
+                MXLog.error("Failed cancelling a queued forwarded message with error: \(error)")
+            }
+        }
+
+        updateProgress(isQueueing: false, isCancelling: false)
+        return .cancelled(unretractableCount: unretractableCount,
+                          shouldDismiss: shouldDismissAfterCancellation)
+    }
+
+    private func handleForwardingOutcome(_ outcome: MessageForwardingOutcome) {
+        resetCancellationState()
+
+        switch outcome {
+        case .queued(let roomID):
+            actionsSubject.send(.queued(roomID: roomID))
+        case .queueingFailed:
+            userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingQueueFailed))
+        case .cancelled(let unretractableCount, let shouldDismiss):
+            if unretractableCount > 0 {
+                userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingCancelledPartial(unretractableCount)))
+            }
+            if shouldDismiss {
+                actionsSubject.send(.dismiss)
+            }
+        }
+    }
+
+    private func resetCancellationState() {
+        isCancellationRequested = false
+        shouldDismissAfterCancellation = false
     }
 }
 
@@ -229,7 +311,50 @@ private struct MessageForwardingOperation {
 
 private enum MessageForwardingOperationStatus {
     case pending
-    case sending
-    case sent
-    case failed
+    case queueing
+    case queued(SendHandle)
+    case acceptedByQueue
+    case queueingFailed
+    case cancelled
+    case cancellationUnknown
+
+    var shouldQueue: Bool {
+        switch self {
+        case .pending, .queueingFailed:
+            true
+        default:
+            false
+        }
+    }
+
+    var isQueued: Bool {
+        if case .queued = self {
+            true
+        } else {
+            false
+        }
+    }
+
+    var isAcceptedByQueue: Bool {
+        switch self {
+        case .queued, .acceptedByQueue:
+            true
+        default:
+            false
+        }
+    }
+
+    var isQueueingFailure: Bool {
+        if case .queueingFailed = self {
+            true
+        } else {
+            false
+        }
+    }
+}
+
+private enum MessageForwardingOutcome {
+    case queued(roomID: String)
+    case queueingFailed
+    case cancelled(unretractableCount: Int, shouldDismiss: Bool)
 }

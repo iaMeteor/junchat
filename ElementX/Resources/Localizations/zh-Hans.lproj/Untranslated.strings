@@ -3,6 +3,11 @@
 "crypto_history_sharing_confirm_start_chat_dialog_content" = "你当前还没有与此人聊天。继续前请确认是否邀请对方。";
 "crypto_history_sharing_confirm_start_chat_dialog_title" = "开始与这个新联系人聊天？";
 "identity_confirmation_dont_show_again" = "不再提醒";
+"screen_message_forwarding_added_to_send_queue" = "已加入发送队列";
+"screen_message_forwarding_adding" = "加入中";
+"screen_message_forwarding_adding_to_send_queue" = "正在加入发送队列";
+"screen_message_forwarding_cancelling" = "正在取消转发";
+"screen_message_forwarding_queue_failed" = "部分消息未能加入发送队列";
 "soft_logout_clear_data_dialog_content" = "要清除此设备上当前存储的所有数据吗？\n重新登录后可访问你的账号数据和消息。";
 "soft_logout_clear_data_dialog_title" = "清除数据";
 "soft_logout_clear_data_notice" = "警告：你的个人数据（包括加密密钥）仍存储在此设备上。\n\n如果你已不再使用此设备，或想登录其他账号，请清除这些数据。";

@@ -148,7 +148,7 @@ class PinnedEventsTimelineFlowCoordinator: FlowCoordinatorProtocol {
             switch action {
             case .dismiss:
                 navigationStackCoordinator.setSheetCoordinator(nil)
-            case .sent(let roomID):
+            case .queued(let roomID):
                 navigationStackCoordinator.setSheetCoordinator(nil)
                 actionsSubject.send(.forwardedMessageToRoom(roomID: roomID))
             }
