@@ -1136,6 +1136,58 @@ final class TimelineViewModelTests {
         _ = viewModel
     }
 
+    @Test
+    func mixedMessageSelectionDoesNotForwardAnIneligibleSubset() async throws {
+        let textItem = TextRoomTimelineItem(eventID: "forwardable", sender: "alice")
+        let pollItem = PollRoomTimelineItem(id: .event(uniqueID: .init("poll"), eventOrTransactionID: .eventID("poll")),
+                                            poll: .disclosed(),
+                                            body: "poll",
+                                            timestamp: .mock,
+                                            isOutgoing: true,
+                                            isEditable: false,
+                                            canBeRepliedTo: true,
+                                            sender: .init(id: "alice"),
+                                            properties: .init())
+        let timelineController = MockTimelineController(timelineItems: [textItem, pollItem])
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.state.canCurrentUserRedactSelf = true
+
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: textItem.id, action: .selectMessages))
+        viewModel.process(viewAction: .toggleBulkRedactionSelection(itemID: pollItem.id))
+
+        #expect(viewModel.state.bulkRedactionSelectionState.selectedCount == 2)
+        #expect(!viewModel.state.bulkRedactionSelectionState.canForwardSelectedMessages)
+        let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .displayMessageForwarding = action else { return false }
+            return true
+        }
+        viewModel.process(viewAction: .forwardBulkRedactionSelection)
+        try await noForward.fulfill()
+        #expect(viewModel.state.bulkRedactionSelectionState.selectedCount == 2)
+    }
+
+    @Test
+    func disappearingSelectedMessageDoesNotForwardASilentSubset() async throws {
+        let items = [
+            TextRoomTimelineItem(eventID: "visible", sender: "alice"),
+            TextRoomTimelineItem(eventID: "disappears", sender: "alice")
+        ]
+        let timelineController = MockTimelineController(timelineItems: items)
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
+        viewModel.process(viewAction: .toggleBulkRedactionSelection(itemID: items[1].id))
+        timelineController.timelineItems.removeLast()
+
+        let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .displayMessageForwarding = action else { return false }
+            return true
+        }
+        viewModel.process(viewAction: .forwardBulkRedactionSelection)
+        try await noForward.fulfill()
+
+        #expect(!viewModel.state.bulkRedactionSelectionState.isActive)
+    }
+
     // MARK: - Helpers
 
     private func makeViewModel(roomProxy: JoinedRoomProxyProtocol? = nil,

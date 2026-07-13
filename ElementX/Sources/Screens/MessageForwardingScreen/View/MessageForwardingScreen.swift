@@ -19,6 +19,7 @@ struct MessageForwardingScreen: View {
                     MessageForwardingListRow(room: room,
                                              isSelected: context.viewState.selectedRoomID == room.id,
                                              context: context)
+                        .disabled(context.viewState.isDestinationLocked || context.viewState.forwardingProgress?.isSending == true)
                 }
                 // Replace these with ScrollView's `scrollPosition` when dropping iOS 16.
             } header: {
@@ -32,6 +33,23 @@ struct MessageForwardingScreen: View {
                         context.send(viewAction: .reachedBottom)
                     }
             }
+
+            if let progress = context.viewState.forwardingProgress {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            if progress.isSending {
+                                ProgressView()
+                            }
+                            Text(progress.failedCount > 0 ? L10n.commonSendingFailed : progress.isSending ? L10n.commonSending : L10n.commonSent)
+                                .foregroundStyle(progress.failedCount > 0 ? Color.compound.textCriticalPrimary : Color.compound.textPrimary)
+                        }
+
+                        ProgressView(value: Double(progress.sentCount), total: Double(progress.totalCount))
+                            .accessibilityValue("\(progress.sentCount) / \(progress.totalCount)")
+                    }
+                }
+            }
         }
         .compoundList()
         .navigationTitle(L10n.commonForwardMessage)
@@ -43,10 +61,10 @@ struct MessageForwardingScreen: View {
                 }
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button(L10n.actionSend) {
+                Button(context.viewState.forwardingProgress?.failedCount ?? 0 > 0 ? L10n.actionRetry : L10n.actionSend) {
                     context.send(viewAction: .send)
                 }
-                .disabled(context.viewState.selectedRoomID == nil)
+                .disabled(!context.viewState.canSend)
             }
         }
         .searchController(query: $context.searchQuery, showsCancelButton: false)

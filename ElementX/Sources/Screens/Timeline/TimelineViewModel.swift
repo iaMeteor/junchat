@@ -725,27 +725,38 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         state.bulkRedactionSelectionState = TimelineBulkRedactionSelectionState()
 
         Task {
-            let forwardingItems = await selectedForwardingItems(selectedIDs: selectedIDs)
-            guard let firstItem = forwardingItems.first else { return }
+            guard let forwardingItems = await selectedForwardingItems(selectedIDs: selectedIDs),
+                  let firstItem = forwardingItems.first else {
+                displayErrorToast(L10n.errorUnknown)
+                return
+            }
 
             let forwardingItem = firstItem.addingForwardingItems(Array(forwardingItems.dropFirst()))
             actionsSubject.send(.displayMessageForwarding(forwardingItem: forwardingItem))
         }
     }
 
-    private func selectedForwardingItems(selectedIDs: Set<TimelineItemIdentifier.EventOrTransactionID>) async -> [MessageForwardingItem] {
+    private func selectedForwardingItems(selectedIDs: Set<TimelineItemIdentifier.EventOrTransactionID>) async -> [MessageForwardingItem]? {
         var forwardingItems = [MessageForwardingItem]()
+        var remainingIDs = selectedIDs
 
         for timelineItem in timelineController.timelineItems {
             guard let eventTimelineItem = timelineItem as? EventBasedTimelineItemProtocol,
                   let eventOrTransactionID = eventTimelineItem.id.eventOrTransactionID,
-                  selectedIDs.contains(eventOrTransactionID),
-                  eventTimelineItem.isForwardable,
-                  let forwardingItem = await makeForwardingItem(for: eventTimelineItem.id) else {
+                  remainingIDs.remove(eventOrTransactionID) != nil else {
                 continue
             }
 
+            guard eventTimelineItem.isForwardable,
+                  let forwardingItem = await makeForwardingItem(for: eventTimelineItem.id) else {
+                return nil
+            }
+
             forwardingItems.append(forwardingItem)
+        }
+
+        guard remainingIDs.isEmpty, forwardingItems.count == selectedIDs.count else {
+            return nil
         }
 
         return forwardingItems

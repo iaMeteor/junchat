@@ -8,6 +8,8 @@
 
 import Combine
 @testable import ElementX
+import Foundation
+import MatrixRustSDKMocks
 import Testing
 
 @MainActor
@@ -101,5 +103,239 @@ struct MessageForwardingScreenViewModelTests {
         try await deferred.fulfill()
 
         #expect(targetTimeline.sendMessageEventContentCallsCount == 2)
+    }
+
+    @Test
+    func partialFailureRetriesOnlyFailedItemsAndLocksTheDestination() async throws {
+        let forwardingItem = makeForwardingItem(count: 3)
+        let targetTimeline = TimelineProxyMock(.init())
+        let results = ForwardingResultSequence([
+            .success(()),
+            .failure(.failedRedacting),
+            .success(()),
+            .success(())
+        ])
+        targetTimeline.sendMessageEventContentClosure = { _ in results.next() }
+        let viewModel = makeViewModel(forwardingItem: forwardingItem, targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+
+        let firstAttempt = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isSending == false && state.forwardingProgress?.failedCount == 1
+        }
+        context.send(viewAction: .send)
+        try await firstAttempt.fulfill()
+
+        #expect(targetTimeline.sendMessageEventContentCallsCount == 3)
+        #expect(context.viewState.forwardingProgress?.sentCount == 2)
+        #expect(context.viewState.isDestinationLocked)
+
+        context.send(viewAction: .selectRoom(roomID: "3"))
+        #expect(context.viewState.selectedRoomID == "2")
+
+        let sent = deferFulfillment(viewModel.actions) { action in
+            guard case .sent(roomID: "2") = action else { return false }
+            return true
+        }
+        context.send(viewAction: .send)
+        try await sent.fulfill()
+
+        #expect(targetTimeline.sendMessageEventContentCallsCount == 4)
+        #expect(context.viewState.forwardingProgress?.sentCount == 3)
+        #expect(context.viewState.forwardingProgress?.failedCount == 0)
+    }
+
+    @Test
+    func allFailuresAllowChangingDestinationAndRetryingTheWholeBatch() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let results = ForwardingResultSequence([
+            .failure(.failedRedacting),
+            .failure(.failedRedacting),
+            .success(()),
+            .success(())
+        ])
+        targetTimeline.sendMessageEventContentClosure = { _ in results.next() }
+        let viewModel = makeViewModel(forwardingItem: makeForwardingItem(count: 2), targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+
+        let firstAttempt = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isSending == false && state.forwardingProgress?.failedCount == 2
+        }
+        context.send(viewAction: .send)
+        try await firstAttempt.fulfill()
+
+        #expect(!context.viewState.isDestinationLocked)
+        context.send(viewAction: .selectRoom(roomID: "3"))
+        #expect(context.viewState.selectedRoomID == "3")
+
+        let sent = deferFulfillment(viewModel.actions) { action in
+            guard case .sent(roomID: "3") = action else { return false }
+            return true
+        }
+        context.send(viewAction: .send)
+        try await sent.fulfill()
+
+        #expect(targetTimeline.sendMessageEventContentCallsCount == 4)
+    }
+
+    @Test
+    func repeatedSendWhileInFlightStartsOneOperation() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let sendGate = ForwardingSendGate()
+        targetTimeline.sendMessageEventContentClosure = { _ in
+            await sendGate.wait()
+            return .success(())
+        }
+        let viewModel = makeViewModel(forwardingItem: forwardingItem, targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let sent = deferFulfillment(viewModel.actions) { action in
+            guard case .sent(roomID: "2") = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .send)
+        context.send(viewAction: .send)
+        try await waitForSendCount(1, timeline: targetTimeline)
+
+        #expect(context.viewState.forwardingProgress?.isSending == true)
+        #expect(targetTimeline.sendMessageEventContentCallsCount == 1)
+
+        sendGate.open()
+        try await sent.fulfill()
+        #expect(targetTimeline.sendMessageEventContentCallsCount == 1)
+    }
+
+    @Test
+    func cancellingAnInFlightForwardDoesNotNavigateAfterDismissal() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let sendGate = ForwardingSendGate()
+        targetTimeline.sendMessageEventContentClosure = { _ in
+            await sendGate.wait()
+            return .success(())
+        }
+        let viewModel = makeViewModel(forwardingItem: forwardingItem, targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let dismissed = deferFulfillment(viewModel.actions) { action in
+            guard case .dismiss = action else { return false }
+            return true
+        }
+        let noSent = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .sent = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .send)
+        try await waitForSendCount(1, timeline: targetTimeline)
+        context.send(viewAction: .cancel)
+        try await dismissed.fulfill()
+        sendGate.open()
+        try await noSent.fulfill()
+    }
+
+    @Test
+    func forwardsALargeFlatBatch() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let viewModel = makeViewModel(forwardingItem: makeForwardingItem(count: 150), targetTimeline: targetTimeline)
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let sent = deferFulfillment(viewModel.actions) { action in
+            guard case .sent(roomID: "2") = action else { return false }
+            return true
+        }
+
+        context.send(viewAction: .send)
+        try await sent.fulfill()
+
+        #expect(targetTimeline.sendMessageEventContentCallsCount == 150)
+    }
+
+    @Test
+    func timelineProxyPropagatesForwardingSendFailures() async {
+        let timeline = TimelineSDKMock()
+        timeline.sendMsgThrowableError = ForwardingTestError.sendFailed
+        let timelineProxy = TimelineProxy(timeline: timeline, kind: .live)
+
+        guard case .failure = await timelineProxy.sendMessageEventContent(.init(noHandle: .init())) else {
+            Issue.record("Expected the SDK send failure to be propagated.")
+            return
+        }
+    }
+
+    private func makeForwardingItem(count: Int) -> MessageForwardingItem {
+        let items = (1...count).map { index in
+            MessageForwardingItem(id: .event(uniqueID: .init("t\(index)"), eventOrTransactionID: .eventID("t\(index)")),
+                                  roomID: "1",
+                                  content: .init(noHandle: .init()))
+        }
+        return items[0].addingForwardingItems(Array(items.dropFirst()))
+    }
+
+    private func makeViewModel(forwardingItem: MessageForwardingItem,
+                               targetTimeline: TimelineProxyProtocol) -> MessageForwardingScreenViewModel {
+        let targetRoom = JoinedRoomProxyMock(.init(id: "2"))
+        targetRoom.timeline = targetTimeline
+        let clientProxy = ClientProxyMock(.init())
+        clientProxy.roomForIdentifierClosure = { _ in .joined(targetRoom) }
+        return MessageForwardingScreenViewModel(forwardingItem: forwardingItem,
+                                                userSession: UserSessionMock(.init(clientProxy: clientProxy)),
+                                                roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
+                                                userIndicatorController: UserIndicatorControllerMock())
+    }
+
+    private func waitForSendCount(_ count: Int, timeline: TimelineProxyMock) async throws {
+        for _ in 0..<100 where timeline.sendMessageEventContentCallsCount < count {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(timeline.sendMessageEventContentCallsCount == count)
+    }
+}
+
+private enum ForwardingTestError: Error {
+    case sendFailed
+}
+
+private final class ForwardingResultSequence: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [Result<Void, TimelineProxyError>]
+
+    init(_ results: [Result<Void, TimelineProxyError>]) {
+        self.results = results
+    }
+
+    func next() -> Result<Void, TimelineProxyError> {
+        lock.lock()
+        defer { lock.unlock() }
+        return results.removeFirst()
+    }
+}
+
+private final class ForwardingSendGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var continuations = [CheckedContinuation<Void, Never>]()
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if isOpen {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                continuations.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func open() {
+        lock.lock()
+        isOpen = true
+        let continuations = continuations
+        self.continuations.removeAll()
+        lock.unlock()
+        continuations.forEach { $0.resume() }
     }
 }

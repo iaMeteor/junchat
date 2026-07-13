@@ -17,7 +17,31 @@ enum MessageForwardingScreenViewModelAction {
 struct MessageForwardingScreenViewState: BindableState {
     var rooms: [MessageForwardingRoom] = []
     var selectedRoomID: String?
+    var forwardingProgress: MessageForwardingProgress?
     var bindings = MessageForwardingScreenViewStateBindings()
+
+    var isDestinationLocked: Bool {
+        forwardingProgress?.sentCount ?? 0 > 0
+    }
+
+    var canSend: Bool {
+        guard selectedRoomID != nil, forwardingProgress?.isSending != true else {
+            return false
+        }
+
+        guard let forwardingProgress else {
+            return true
+        }
+
+        return forwardingProgress.sentCount < forwardingProgress.totalCount
+    }
+}
+
+struct MessageForwardingProgress: Equatable {
+    let totalCount: Int
+    let sentCount: Int
+    let failedCount: Int
+    let isSending: Bool
 }
 
 struct MessageForwardingScreenViewStateBindings {
