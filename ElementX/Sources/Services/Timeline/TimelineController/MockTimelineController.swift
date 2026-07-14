@@ -38,6 +38,9 @@ class MockTimelineController: TimelineControllerProtocol {
     var timelineItems: [RoomTimelineItemProtocol] = RoomTimelineItemFixtures.default
     var timelineItemsTimestamp: [TimelineItemIdentifier: Date] = [:]
 
+    private var providerMutationGeneration: UInt = 0
+    private var isProviderMutationLocked = false
+
     private var client: UITestsSignalling.Client?
 
     static var mediaGallery: MockTimelineController {
@@ -72,17 +75,37 @@ class MockTimelineController: TimelineControllerProtocol {
         }
     }
 
+    func providerMutationToken() -> TimelineProviderMutationToken? {
+        guard !isProviderMutationLocked else { return nil }
+        return .init(generation: providerMutationGeneration)
+    }
+
+    func setProviderMutationLocked(_ isLocked: Bool) {
+        guard isProviderMutationLocked != isLocked else { return }
+        isProviderMutationLocked = isLocked
+        if isLocked {
+            providerMutationGeneration &+= 1
+        }
+    }
+
     private(set) var focusOnEventCallCount = 0
-    func focusOnEvent(_ eventID: String, timelineSize: UInt16) async -> Result<Void, TimelineControllerError> {
+    func focusOnEvent(_ eventID: String,
+                      timelineSize: UInt16,
+                      using providerMutationToken: TimelineProviderMutationToken) async -> Result<Void, TimelineControllerError> {
         focusOnEventCallCount += 1
+        guard canMutateProvider(using: providerMutationToken) else {
+            return .failure(.providerMutationInvalidated)
+        }
         callbacks.send(.isLive(false))
         return .success(())
     }
 
     private(set) var focusLiveCallCount = 0
-    func focusLive() {
+    func focusLive(using providerMutationToken: TimelineProviderMutationToken) -> Bool {
         focusLiveCallCount += 1
+        guard canMutateProvider(using: providerMutationToken) else { return false }
         callbacks.send(.isLive(true))
+        return true
     }
 
     private(set) var paginateBackwardsCallCount = 0
@@ -112,6 +135,10 @@ class MockTimelineController: TimelineControllerProtocol {
     func processItemAppearance(_ itemID: TimelineItemIdentifier) async { }
 
     func processItemDisappearance(_ itemID: TimelineItemIdentifier) async { }
+
+    private func canMutateProvider(using token: TimelineProviderMutationToken) -> Bool {
+        !isProviderMutationLocked && token.generation == providerMutationGeneration
+    }
 
     func toggleReaction(_ reaction: String, to eventID: TimelineItemIdentifier.EventOrTransactionID) async {
         if let timelineProxy {

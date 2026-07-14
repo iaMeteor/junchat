@@ -27,6 +27,9 @@ class TimelineController: TimelineControllerProtocol {
             configureActiveTimelineItemProvider()
         }
     }
+
+    private var providerMutationGeneration: UInt = 0
+    private var isProviderMutationLocked = false
     
     private(set) var timelineItems = [RoomTimelineItemProtocol]()
     
@@ -64,10 +67,11 @@ class TimelineController: TimelineControllerProtocol {
             return
         }
         
+        let providerMutationToken = TimelineProviderMutationToken(generation: providerMutationGeneration)
         Task {
             paginationState = TimelinePaginationState(backward: .paginating, forward: .paginating)
             
-            switch await focusOnEvent(initialFocussedEventID, timelineSize: 100) {
+            switch await focusOnEvent(initialFocussedEventID, timelineSize: 100, using: providerMutationToken) {
             case .success:
                 break
             case .failure:
@@ -77,10 +81,35 @@ class TimelineController: TimelineControllerProtocol {
         }
     }
     
-    func focusOnEvent(_ eventID: String, timelineSize: UInt16) async -> Result<Void, TimelineControllerError> {
+    func providerMutationToken() -> TimelineProviderMutationToken? {
+        guard !isProviderMutationLocked else { return nil }
+        return .init(generation: providerMutationGeneration)
+    }
+
+    func setProviderMutationLocked(_ isLocked: Bool) {
+        guard isProviderMutationLocked != isLocked else { return }
+        isProviderMutationLocked = isLocked
+        if isLocked {
+            providerMutationGeneration &+= 1
+        }
+    }
+
+    func focusOnEvent(_ eventID: String,
+                      timelineSize: UInt16,
+                      using providerMutationToken: TimelineProviderMutationToken) async -> Result<Void, TimelineControllerError> {
+        guard canMutateProvider(using: providerMutationToken) else {
+            return .failure(.providerMutationInvalidated)
+        }
+
         switch await roomProxy.timelineFocusedOnEvent(eventID: eventID, numberOfEvents: timelineSize) {
         case .success(let timeline):
+            guard canMutateProvider(using: providerMutationToken) else {
+                return .failure(.providerMutationInvalidated)
+            }
             await timeline.subscribeForUpdates()
+            guard canMutateProvider(using: providerMutationToken) else {
+                return .failure(.providerMutationInvalidated)
+            }
             activeTimeline = timeline
             activeTimelineItemProvider = timeline.timelineItemProvider
             return .success(())
@@ -93,9 +122,11 @@ class TimelineController: TimelineControllerProtocol {
         }
     }
     
-    func focusLive() {
+    func focusLive(using providerMutationToken: TimelineProviderMutationToken) -> Bool {
+        guard canMutateProvider(using: providerMutationToken) else { return false }
         activeTimeline = roomProxy.timeline
         activeTimelineItemProvider = liveTimelineItemProvider
+        return true
     }
     
     func paginateBackwards(requestSize: UInt16) async -> Result<Void, TimelineControllerError> {
@@ -382,6 +413,10 @@ class TimelineController: TimelineControllerProtocol {
     }
     
     // MARK: - Private
+
+    private func canMutateProvider(using token: TimelineProviderMutationToken) -> Bool {
+        !isProviderMutationLocked && token.generation == providerMutationGeneration
+    }
     
     /// The cancellable used to update the timeline items.
     private var updateTimelineItemsCancellable: AnyCancellable?

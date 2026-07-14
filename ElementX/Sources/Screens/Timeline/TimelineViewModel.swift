@@ -161,10 +161,13 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         trackComposerMode(.default)
     }
 
-    deinit {
+    isolated deinit {
         prepareMessageForwardingTask?.cancel()
         for task in sendMessageTasks.values {
             task.cancel()
+        }
+        if state.messageSelectionState.isActive {
+            timelineController.setProviderMutationLocked(false)
         }
     }
 
@@ -215,7 +218,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             toggleMessageSelection(itemID: itemID)
         case .cancelMessageSelection:
             cancelMessageForwardingPreparation()
-            state.messageSelectionState = TimelineMessageSelectionState()
+            setMessageSelectionState(.init())
         case .confirmMessageRedaction:
             confirmMessageRedaction()
         case .forwardMessageSelection:
@@ -289,6 +292,11 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     func focusOnEvent(eventID: String) async {
+        guard let providerMutationToken = timelineController.providerMutationToken() else {
+            cancelMessageForwardingPreparation()
+            return
+        }
+
         if state.timelineState.hasLoadedItem(with: eventID) {
             state.timelineState.focussedEvent = .init(eventID: eventID, appearance: .animated)
             return
@@ -299,16 +307,21 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             hideFocusLoadingIndicator()
         }
 
-        switch await timelineController.focusOnEvent(eventID, timelineSize: Constants.detachedTimelineSize) {
+        switch await timelineController.focusOnEvent(eventID,
+                                                     timelineSize: Constants.detachedTimelineSize,
+                                                     using: providerMutationToken) {
         case .success:
             state.timelineState.focussedEvent = .init(eventID: eventID, appearance: .immediate)
         case .failure(let error):
-            MXLog.error("Failed to focus on event \(eventID)")
+            guard case .providerMutationInvalidated = error else {
+                MXLog.error("Failed to focus on event \(eventID)")
 
-            if case .eventNotFound = error {
-                displayErrorToast(L10n.errorMessageNotFound)
-            } else {
-                displayErrorToast(L10n.commonFailed)
+                if case .eventNotFound = error {
+                    displayErrorToast(L10n.errorMessageNotFound)
+                } else {
+                    displayErrorToast(L10n.commonFailed)
+                }
+                return
             }
         }
     }
@@ -356,7 +369,15 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     private func focusLive() {
-        timelineController.focusLive()
+        guard let providerMutationToken = timelineController.providerMutationToken() else {
+            cancelMessageForwardingPreparation()
+            return
+        }
+        focusLive(using: providerMutationToken)
+    }
+
+    private func focusLive(using providerMutationToken: TimelineProviderMutationToken) {
+        timelineController.focusLive(using: providerMutationToken)
     }
 
     private func didScrollToFocussedItem() {
@@ -660,7 +681,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     private func paginateForwards() {
-        guard paginateForwardsTask == nil else {
+        guard paginateForwardsTask == nil,
+              let providerMutationToken = timelineController.providerMutationToken() else {
             return
         }
 
@@ -677,7 +699,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             }
 
             if state.timelineState.paginationState.forward == .endReached {
-                focusLive()
+                focusLive(using: providerMutationToken)
             }
 
             paginateForwardsTask = nil
@@ -685,10 +707,19 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     private func scrollToBottom() {
+        guard let providerMutationToken = timelineController.providerMutationToken() else {
+            cancelMessageForwardingPreparation()
+            return
+        }
+        scrollToBottom(using: providerMutationToken)
+    }
+
+    private func scrollToBottom(using providerMutationToken: TimelineProviderMutationToken) {
         if state.timelineState.isLive {
+            guard timelineController.providerMutationToken() == providerMutationToken else { return }
             state.timelineState.scrollToBottomPublisher.send(())
         } else {
-            focusLive()
+            focusLive(using: providerMutationToken)
         }
     }
 
@@ -699,7 +730,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         cancelMessageForwardingPreparation()
         var selectionState = TimelineMessageSelectionState()
         selectionState.insert(capabilities)
-        state.messageSelectionState = selectionState
+        setMessageSelectionState(selectionState)
     }
 
     private func toggleMessageSelection(itemID: TimelineItemIdentifier) {
@@ -709,10 +740,23 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
 
         cancelMessageForwardingPreparation()
-        if state.messageSelectionState.selectedIDs.contains(capabilities.id) {
-            state.messageSelectionState.remove(capabilities.id)
+        var selectionState = state.messageSelectionState
+        if selectionState.selectedIDs.contains(capabilities.id) {
+            selectionState.remove(capabilities.id)
         } else {
-            state.messageSelectionState.insert(capabilities)
+            selectionState.insert(capabilities)
+        }
+        setMessageSelectionState(selectionState)
+    }
+
+    private func setMessageSelectionState(_ selectionState: TimelineMessageSelectionState) {
+        let wasActive = state.messageSelectionState.isActive
+        if !wasActive, selectionState.isActive {
+            timelineController.setProviderMutationLocked(true)
+        }
+        state.messageSelectionState = selectionState
+        if wasActive, !selectionState.isActive {
+            timelineController.setProviderMutationLocked(false)
         }
     }
 
@@ -723,7 +767,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
         cancelMessageForwardingPreparation()
         let selectedIDs = selectionState.selectedIDs.intersection(selectionState.redactionIDs)
-        state.messageSelectionState = TimelineMessageSelectionState()
+        setMessageSelectionState(.init())
 
         Task {
             for eventOrTransactionID in selectedIDs {
@@ -763,9 +807,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
             let forwardingBatch = MessageForwardingBatch(firstItem: firstItem,
                                                          remainingItems: Array(forwardingItems.dropFirst()))
-            for selectedID in selectedIDs {
-                state.messageSelectionState.remove(selectedID)
-            }
+            setMessageSelectionState(.init())
             actionsSubject.send(.displayMessageForwarding(forwardingBatch: forwardingBatch))
         }
     }
@@ -931,6 +973,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         let roomID = timelineController.roomID
         let authorityTimeout = privacyModeAuthorityTimeout
         let timelineController = timelineController
+        let providerMutationToken = timelineController.providerMutationToken()
         let actionsSubject = actionsSubject
 
         sendMessageTasks[taskID] = Task { [weak self] in
@@ -957,8 +1000,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                                           timelineController: timelineController,
                                           clientProxy: clientProxy,
                                           actionsSubject: actionsSubject)
-            if !Task.isCancelled {
-                self?.scrollToBottom()
+            if !Task.isCancelled, let providerMutationToken {
+                self?.scrollToBottom(using: providerMutationToken)
             }
             self?.sendMessageTasks[taskID] = nil
         }

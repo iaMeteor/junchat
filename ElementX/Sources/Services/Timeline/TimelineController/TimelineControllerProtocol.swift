@@ -33,7 +33,12 @@ enum TimelineControllerAction {
 enum TimelineControllerError: Error {
     case generic
     case eventNotFound
+    case providerMutationInvalidated
     case timelineProxyError(TimelineProxyError)
+}
+
+struct TimelineProviderMutationToken: Equatable {
+    let generation: UInt
 }
 
 /// This protocol is a high level abstraction on top of the ``TimelineProxyProtocol``
@@ -53,13 +58,19 @@ protocol TimelineControllerProtocol {
     var paginationState: TimelinePaginationState { get }
     
     var callbacks: PassthroughSubject<TimelineControllerCallback, Never> { get }
+
+    func providerMutationToken() -> TimelineProviderMutationToken?
+    func setProviderMutationLocked(_ isLocked: Bool)
     
     func processItemAppearance(_ itemID: TimelineItemIdentifier) async
     
     func processItemDisappearance(_ itemID: TimelineItemIdentifier) async
     
-    func focusOnEvent(_ eventID: String, timelineSize: UInt16) async -> Result<Void, TimelineControllerError>
-    func focusLive()
+    func focusOnEvent(_ eventID: String,
+                      timelineSize: UInt16,
+                      using providerMutationToken: TimelineProviderMutationToken) async -> Result<Void, TimelineControllerError>
+    @discardableResult
+    func focusLive(using providerMutationToken: TimelineProviderMutationToken) -> Bool
     
     func paginateBackwards(requestSize: UInt16) async -> Result<Void, TimelineControllerError>
     func paginateForwards(requestSize: UInt16) async -> Result<Void, TimelineControllerError>
