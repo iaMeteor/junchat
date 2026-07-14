@@ -218,6 +218,29 @@ struct MessageForwardingLedgerStoreTests {
     }
 
     @Test
+    func enforcesThe150MessageAdmissionLimitAtomically() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults, maximumEntryCount: 1000)
+        let acceptedItems = (1...150).map { makeItem(eventID: "$accepted-\($0)") }
+        let rejectedItems = (1...151).map { makeItem(eventID: "$rejected-\($0)") }
+
+        #expect(store.reserveAdmissions(owner: .init(),
+                                        accountID: "@accepted:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: acceptedItems) == .stored)
+        #expect(store.reserveAdmissions(owner: .init(),
+                                        accountID: "@rejected:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: rejectedItems) == .capacityExceeded)
+        #expect(rejectedItems.allSatisfy { item in
+            store.state(accountID: "@rejected:example.org",
+                        destinationRoomID: "!destination:example.org",
+                        item: item) == nil
+        })
+    }
+
+    @Test
     func corruptLedgerFailsClosedWithoutReplacingUncertainAdmissions() throws {
         let testDefaults = try makeTestDefaults()
         defer { testDefaults.cleanup() }

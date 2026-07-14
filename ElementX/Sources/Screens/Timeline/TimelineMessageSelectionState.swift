@@ -37,10 +37,12 @@ struct TimelineMessageSelectionState: Equatable {
     }
 
     var canForwardSelectedMessages: Bool {
-        isActive && selectedIDs.isSubset(of: forwardingIDs)
+        isActive && selectedCount <= MessageForwardingBatch.maximumItemCount && selectedIDs.isSubset(of: forwardingIDs)
     }
 
     mutating func insert(_ capabilities: TimelineMessageSelectionCapabilities) {
+        guard selectedIDs.contains(capabilities.id) || selectedCount < MessageForwardingBatch.maximumItemCount else { return }
+
         selectedIDs.insert(capabilities.id)
         if capabilities.canRedact {
             redactionIDs.insert(capabilities.id)

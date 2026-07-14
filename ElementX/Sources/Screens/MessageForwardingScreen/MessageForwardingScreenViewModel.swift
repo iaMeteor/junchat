@@ -23,6 +23,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     private var forwardTask: Task<Void, Never>?
     private var isCancellationRequested = false
     private var shouldDismissAfterCancellation = false
+    private var shouldReleaseOwnerAfterCancellation = false
 
     private var actionsSubject: PassthroughSubject<MessageForwardingScreenViewModelAction, Never> = .init()
 
@@ -69,7 +70,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         notificationCenter.publisher(for: UIApplication.didEnterBackgroundNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.cancelForwarding(dismissWhenComplete: false)
+                self?.cancelForwarding(dismissWhenComplete: false, releaseOwnerWhenComplete: false)
             }
             .store(in: &cancellables)
 
@@ -79,7 +80,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     override func process(viewAction: MessageForwardingScreenViewAction) {
         switch viewAction {
         case .cancel:
-            cancelForwarding(dismissWhenComplete: true)
+            cancelForwarding(dismissWhenComplete: true, releaseOwnerWhenComplete: true)
         case .cancelUnknownOutcomeResolution:
             state.bindings.isUnknownOutcomeResolutionPresented = false
         case .continueWithoutResending:
@@ -98,7 +99,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     }
 
     func stop() {
-        cancelForwarding(dismissWhenComplete: false)
+        cancelForwarding(dismissWhenComplete: false, releaseOwnerWhenComplete: true)
         // This is a shared provider so we should reset the filtering when we are done with the view
         roomSummaryProvider.setFilter(.all(filters: []))
     }
@@ -182,6 +183,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
 
         isCancellationRequested = false
         shouldDismissAfterCancellation = false
+        shouldReleaseOwnerAfterCancellation = false
         updateProgress(isQueueing: true, isCancelling: false)
         forwardTask = Task { [weak self] in
             guard let self else { return }
@@ -372,9 +374,10 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         beginForwarding(to: roomID)
     }
 
-    private func cancelForwarding(dismissWhenComplete: Bool) {
+    private func cancelForwarding(dismissWhenComplete: Bool, releaseOwnerWhenComplete: Bool) {
         isCancellationRequested = true
         shouldDismissAfterCancellation = shouldDismissAfterCancellation || dismissWhenComplete
+        shouldReleaseOwnerAfterCancellation = shouldReleaseOwnerAfterCancellation || releaseOwnerWhenComplete
 
         if forwardTask != nil {
             updateProgress(isQueueing: false, isCancelling: true)
@@ -383,6 +386,9 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
 
         guard forwardingOperations.contains(where: \.status.isQueued) else {
             let shouldDismiss = shouldDismissAfterCancellation
+            if shouldReleaseOwnerAfterCancellation {
+                releaseOwnedUnknownAdmissions()
+            }
             resetCancellationState()
             if shouldDismiss {
                 actionsSubject.send(.dismiss)
@@ -453,6 +459,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     }
 
     private func handleForwardingOutcome(_ outcome: MessageForwardingOutcome) {
+        let shouldReleaseOwner = shouldReleaseOwnerAfterCancellation
         resetCancellationState()
 
         switch outcome {
@@ -465,6 +472,9 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         case .alreadyReserved:
             break
         case .cancelled(let unretractableCount, let shouldDismiss):
+            if shouldReleaseOwner {
+                releaseOwnedUnknownAdmissions()
+            }
             if unretractableCount > 0 {
                 userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingCancelledPartial(unretractableCount)))
             }
@@ -473,6 +483,23 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             } else {
                 resetCancelledOperationsAfterSuspension()
             }
+        }
+    }
+
+    private func releaseOwnedUnknownAdmissions() {
+        guard let roomID = state.selectedRoomID else { return }
+        let ownedUnknownIndices = forwardingOperations.indices.filter { forwardingOperations[$0].status.isOwnedUnknownOutcome }
+        guard !ownedUnknownIndices.isEmpty else { return }
+        let ownedUnknownItems = ownedUnknownIndices.map { forwardingOperations[$0].item }
+        guard ledgerStore.releaseUnknownAdmissions(owner: ledgerOwner,
+                                                   accountID: clientProxy.userID,
+                                                   destinationRoomID: roomID,
+                                                   items: ownedUnknownItems) else {
+            MXLog.error("Failed releasing uncertain message forwarding admissions from a dismissed scene.")
+            return
+        }
+        for index in ownedUnknownIndices {
+            forwardingOperations[index].status = .restoredUnknown
         }
     }
 
@@ -502,6 +529,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     private func resetCancellationState() {
         isCancellationRequested = false
         shouldDismissAfterCancellation = false
+        shouldReleaseOwnerAfterCancellation = false
     }
 }
 
@@ -568,6 +596,14 @@ private enum MessageForwardingOperationStatus {
         case .cancellationUnknown, .restoredUnknown:
             true
         default:
+            false
+        }
+    }
+
+    var isOwnedUnknownOutcome: Bool {
+        if case .cancellationUnknown = self {
+            true
+        } else {
             false
         }
     }

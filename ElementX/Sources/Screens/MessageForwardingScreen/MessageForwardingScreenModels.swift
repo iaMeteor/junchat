@@ -139,9 +139,16 @@ struct MessageForwardingItem: Hashable {
 }
 
 struct MessageForwardingBatch: Hashable {
+    static let maximumItemCount = 150
+
     let items: [MessageForwardingItem]
 
-    init(firstItem: MessageForwardingItem, remainingItems: [MessageForwardingItem] = []) {
+    init(firstItem: MessageForwardingItem) {
+        items = [firstItem]
+    }
+
+    init?(firstItem: MessageForwardingItem, remainingItems: [MessageForwardingItem]) {
+        guard remainingItems.count < Self.maximumItemCount else { return nil }
         items = [firstItem] + remainingItems
     }
 }
