@@ -590,6 +590,25 @@ extension TimelineViewModelTests {
     }
 
     @Test
+    func delayedRowAndMenuActionsCannotEnterAProviderReplacementBuildWindow() async throws {
+        let retiredItem = makeProviderLockItem(eventID: "delayed-build-window-retired")
+        let timelineController = MockTimelineController(timelineItems: [retiredItem])
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.state.canCurrentUserRedactOthers = true
+
+        timelineController.activeProviderGeneration = 1
+        let noActionMenu = deferFailure(viewModel.context.$viewState, timeout: .milliseconds(150)) { state in
+            state.bindings.actionMenuInfo != nil
+        }
+
+        viewModel.process(viewAction: .displayTimelineItemMenu(itemID: retiredItem.id))
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: retiredItem.id, action: .redact))
+
+        try await noActionMenu.fulfill()
+        #expect(timelineController.redactedEventOrTransactionIDs.isEmpty)
+    }
+
+    @Test
     func staleProviderCallbackCannotReplaceTheActiveProviderSelection() async throws {
         let uniqueID = TimelineItemIdentifier.UniqueID("provider-local-id")
         let staleItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("stale-event")))

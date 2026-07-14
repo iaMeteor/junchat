@@ -918,7 +918,9 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     private func timelineItem(withExactIdentifier itemID: TimelineItemIdentifier) -> RoomTimelineItemProtocol? {
-        guard let timelineItem = timelineController.timelineItems.firstUsingStableID(itemID),
+        guard renderedProviderGeneration == timelineController.timelineItemsProviderGeneration,
+              renderedProviderGeneration == timelineController.activeProviderGeneration,
+              let timelineItem = timelineController.timelineItems.firstUsingStableID(itemID),
               timelineItem.id == itemID else {
             return nil
         }

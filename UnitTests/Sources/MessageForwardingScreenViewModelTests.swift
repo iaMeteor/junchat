@@ -457,8 +457,14 @@ struct MessageForwardingScreenViewModelTests {
 
     @Test
     func forwardsALargeFlatBatch() async throws {
+        let forwardingBatch = makeForwardingBatch(count: 150)
+        var queuedContents = [RoomMessageEventContentWithoutRelation]()
         let targetTimeline = TimelineProxyMock(.init())
-        let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 150), targetTimeline: targetTimeline)
+        targetTimeline.queueMessageEventContentClosure = { content in
+            queuedContents.append(content)
+            return .success(SendHandle(noHandle: .init()))
+        }
+        let viewModel = makeViewModel(forwardingBatch: forwardingBatch, targetTimeline: targetTimeline)
         let context = viewModel.context
         context.send(viewAction: .selectRoom(roomID: "2"))
         let queued = deferFulfillment(viewModel.actions) { action in
@@ -470,6 +476,7 @@ struct MessageForwardingScreenViewModelTests {
         try await queued.fulfill()
 
         #expect(targetTimeline.queueMessageEventContentCallsCount == 150)
+        #expect(queuedContents.elementsEqual(forwardingBatch.items.map(\.content)) { $0 === $1 })
     }
 
     @Test
