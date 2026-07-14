@@ -55,6 +55,14 @@ struct PreviewTests {
         }
     }
     
+    @Test
+    func messageSelectionCountResolvesPluralArgument() {
+        let selectedCount = UntranslatedL10n.screenRoomMessageSelectionSelectedCount(1)
+
+        #expect(!selectedCount.contains("#@VARIABLE@"))
+        #expect(selectedCount.contains("1"))
+    }
+
     // MARK: - Snapshots
 
     func assertSnapshots(matching preview: _Preview,
