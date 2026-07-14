@@ -1625,7 +1625,9 @@ extension TimelineViewModelTests {
         try await contentRequested.fulfill()
 
         timelineController.timelineItems = [replacement]
-        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [replacement], isSwitchingTimelines: false))
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [replacement],
+                                                                isSwitchingTimelines: false,
+                                                                providerGeneration: timelineController.timelineItemsProviderGeneration))
 
         contentGate.resume(itemID: item.id)
         try await contentCompleted.fulfill()

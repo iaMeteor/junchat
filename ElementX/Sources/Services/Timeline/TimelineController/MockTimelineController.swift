@@ -36,10 +36,11 @@ class MockTimelineController: TimelineControllerProtocol {
     }
 
     var timelineItems: [RoomTimelineItemProtocol] = RoomTimelineItemFixtures.default
+    var timelineItemsProviderGeneration: UInt = 0
+    var activeProviderGeneration: UInt = 0
     var timelineItemsTimestamp: [TimelineItemIdentifier: Date] = [:]
 
     private var providerMutationGeneration: UInt = 0
-    private var activeProviderGeneration: UInt = 0
     private var isProviderMutationLocked = false
     private var activeProviderLease: TimelineProviderLease?
 
@@ -97,7 +98,8 @@ class MockTimelineController: TimelineControllerProtocol {
     }
 
     func acquireProviderLease() -> TimelineProviderLease? {
-        guard !isProviderMutationLocked else { return nil }
+        guard !isProviderMutationLocked,
+              timelineItemsProviderGeneration == activeProviderGeneration else { return nil }
         providerMutationGeneration &+= 1
         isProviderMutationLocked = true
         let lease = TimelineProviderLease(mutationGeneration: providerMutationGeneration,
@@ -246,7 +248,9 @@ class MockTimelineController: TimelineControllerProtocol {
                                         sender: .init(id: roomProxy?.ownUserID ?? "@mock:server.com", displayName: "Me"),
                                         content: .init(body: message))
         timelineItems.append(item)
-        callbacks.send(.updatedTimelineItems(timelineItems: timelineItems, isSwitchingTimelines: false))
+        callbacks.send(.updatedTimelineItems(timelineItems: timelineItems,
+                                             isSwitchingTimelines: false,
+                                             providerGeneration: timelineItemsProviderGeneration))
     }
 
     func sendAudio(url: URL,
@@ -409,7 +413,9 @@ class MockTimelineController: TimelineControllerProtocol {
 
         let incomingItem = incomingItems.removeFirst()
         timelineItems.append(incomingItem)
-        callbacks.send(.updatedTimelineItems(timelineItems: timelineItems, isSwitchingTimelines: false))
+        callbacks.send(.updatedTimelineItems(timelineItems: timelineItems,
+                                             isSwitchingTimelines: false,
+                                             providerGeneration: timelineItemsProviderGeneration))
 
         try client?.send(.success)
     }
@@ -425,7 +431,9 @@ class MockTimelineController: TimelineControllerProtocol {
 
         let newItems = backPaginationResponses.removeFirst()
         timelineItems.insert(contentsOf: newItems, at: 0)
-        callbacks.send(.updatedTimelineItems(timelineItems: timelineItems, isSwitchingTimelines: false))
+        callbacks.send(.updatedTimelineItems(timelineItems: timelineItems,
+                                             isSwitchingTimelines: false,
+                                             providerGeneration: timelineItemsProviderGeneration))
 
         try client?.send(.success)
     }

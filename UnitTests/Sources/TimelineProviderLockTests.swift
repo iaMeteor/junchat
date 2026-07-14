@@ -390,7 +390,7 @@ extension TimelineViewModelTests {
         await buildGate.waitUntilStarted()
         defer { buildGate.resume() }
         let activePublished = deferFulfillment(timelineController.callbacks) { callback in
-            guard case .updatedTimelineItems(let items, _) = callback else { return false }
+            guard case .updatedTimelineItems(let items, _, _) = callback else { return false }
             return items.first?.id.eventID == "active-event"
         }
         let focusToken = try #require(timelineController.providerMutationToken())
@@ -401,13 +401,132 @@ extension TimelineViewModelTests {
         try await activePublished.fulfill()
 
         let stalePublished = deferFailure(timelineController.callbacks, timeout: .milliseconds(150)) { callback in
-            guard case .updatedTimelineItems(let items, _) = callback else { return false }
+            guard case .updatedTimelineItems(let items, _, _) = callback else { return false }
             return items.first?.id.eventID == "stale-event"
         }
         buildGate.resume()
         try await stalePublished.fulfill()
 
         #expect(timelineController.timelineItems.first?.id.eventID == "active-event")
+    }
+
+    @Test
+    func providerReplacementBuildWindowDoesNotLeaseRetiredItems() async throws {
+        let retiredID = TimelineItemIdentifier.event(uniqueID: .init("provider-local-id"),
+                                                     eventOrTransactionID: .eventID("retired-event"))
+        let retiredProxy = makeTimelineItemProxy(eventID: "retired-event", uniqueID: "provider-local-id")
+        let replacementProxy = makeTimelineItemProxy(eventID: "replacement-event", uniqueID: "provider-local-id")
+        let paginationState = TimelinePaginationState(backward: .idle, forward: .endReached)
+        let liveUpdates = CurrentValueSubject<([TimelineItemProxy], TimelinePaginationState), Never>(([retiredProxy], paginationState))
+        let focussedUpdates = CurrentValueSubject<([TimelineItemProxy], TimelinePaginationState), Never>(([replacementProxy], paginationState))
+        let liveTimeline = try makeTimelineProxy(kind: .live, updates: liveUpdates.eraseToAnyPublisher())
+        let focussedTimeline = try makeTimelineProxy(kind: .detached, updates: focussedUpdates.eraseToAnyPublisher())
+        let roomProxy = JoinedRoomProxyMock(.init(name: ""))
+        roomProxy.timeline = liveTimeline
+        roomProxy.timelineFocusedOnEventEventIDNumberOfEventsReturnValue = .success(focussedTimeline)
+        let buildGate = TimelineItemBuildGate(blockedEventID: "replacement-event")
+        let timelineController = TimelineController(roomProxy: roomProxy,
+                                                    timelineProxy: liveTimeline,
+                                                    initialFocussedEventID: nil,
+                                                    timelineItemFactory: ProviderBuildRoomTimelineItemFactory(gate: buildGate),
+                                                    mediaProvider: MediaProviderMock(),
+                                                    appSettings: ServiceLocator.shared.settings)
+
+        for _ in 0..<100 where timelineController.timelineItems.first?.id.eventID != "retired-event" {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.state.canCurrentUserRedactOthers = true
+        let focusToken = try #require(timelineController.providerMutationToken())
+        guard case .success = await timelineController.focusOnEvent("replacement-event", timelineSize: 100, using: focusToken) else {
+            Issue.record("The replacement provider focus should be accepted.")
+            return
+        }
+
+        await buildGate.waitUntilStarted()
+        defer { buildGate.resume() }
+        #expect(timelineController.timelineItems.first?.id.eventID == "retired-event")
+
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: retiredID, action: .selectMessages))
+        #expect(!viewModel.state.messageSelectionState.isActive)
+
+        buildGate.resume()
+        for _ in 0..<100 where timelineController.timelineItems.first?.id.eventID != "replacement-event" {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(timelineController.timelineItems.first?.id.eventID == "replacement-event")
+        #expect(!viewModel.state.messageSelectionState.isActive)
+    }
+
+    @Test
+    func providerSwitchDoesNotTransferSelectionOrActionsAcrossLocalIdentifierCollision() async throws {
+        let uniqueID = TimelineItemIdentifier.UniqueID("provider-local-id")
+        let retiredItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("retired-event")))
+        let replacementItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("replacement-event")))
+
+        let forwardingController = MockTimelineController(timelineItems: [retiredItem])
+        let forwardingViewModel = makeProviderLockViewModel(timelineController: forwardingController)
+        forwardingViewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: retiredItem.id, action: .selectMessages))
+        forwardingController.activeProviderGeneration = 1
+        forwardingController.timelineItemsProviderGeneration = 1
+        forwardingController.timelineItems = [replacementItem]
+        forwardingController.callbacks.send(.updatedTimelineItems(timelineItems: [replacementItem],
+                                                                  isSwitchingTimelines: true,
+                                                                  providerGeneration: 1))
+        for _ in 0..<100 where forwardingViewModel.state.timelineState.itemViewStates.first?.identifier != replacementItem.id {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        let noForward = deferFailure(forwardingViewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .displayMessageForwarding = action else { return false }
+            return true
+        }
+        forwardingViewModel.process(viewAction: .forwardMessageSelection)
+        try await noForward.fulfill()
+        #expect(!forwardingViewModel.state.messageSelectionState.isActive)
+
+        let redactionController = MockTimelineController(timelineItems: [retiredItem])
+        let redactionViewModel = makeProviderLockViewModel(timelineController: redactionController)
+        redactionViewModel.state.canCurrentUserRedactOthers = true
+        redactionViewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: retiredItem.id, action: .selectMessages))
+        redactionController.activeProviderGeneration = 1
+        redactionController.timelineItemsProviderGeneration = 1
+        redactionController.timelineItems = [replacementItem]
+        redactionController.callbacks.send(.updatedTimelineItems(timelineItems: [replacementItem],
+                                                                 isSwitchingTimelines: true,
+                                                                 providerGeneration: 1))
+        for _ in 0..<100 where redactionViewModel.state.timelineState.itemViewStates.first?.identifier != replacementItem.id {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        redactionViewModel.process(viewAction: .confirmMessageRedaction)
+        for _ in 0..<100 where redactionController.redactedEventOrTransactionIDs.isEmpty {
+            await Task.yield()
+        }
+
+        #expect(redactionController.redactedEventOrTransactionIDs.isEmpty)
+        #expect(!redactionViewModel.state.messageSelectionState.isActive)
+    }
+
+    @Test
+    func staleProviderCallbackCannotReplaceTheActiveProviderSelection() async throws {
+        let uniqueID = TimelineItemIdentifier.UniqueID("provider-local-id")
+        let staleItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("stale-event")))
+        let activeItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("active-event")))
+        let timelineController = MockTimelineController(timelineItems: [activeItem])
+        timelineController.activeProviderGeneration = 1
+        timelineController.timelineItemsProviderGeneration = 1
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: activeItem.id, action: .selectMessages))
+
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [staleItem],
+                                                                isSwitchingTimelines: false,
+                                                                providerGeneration: 0))
+        for _ in 0..<100 where viewModel.state.timelineState.itemViewStates.first?.identifier == activeItem.id {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(viewModel.state.timelineState.itemViewStates.first?.identifier == activeItem.id)
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [.eventID("active-event")])
     }
 
     @Test
@@ -431,7 +550,9 @@ extension TimelineViewModelTests {
         viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: localItem.id, action: .selectMessages))
 
         timelineController.timelineItems = [remoteItem]
-        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [remoteItem], isSwitchingTimelines: false))
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [remoteItem],
+                                                                isSwitchingTimelines: false,
+                                                                providerGeneration: timelineController.timelineItemsProviderGeneration))
         for _ in 0..<100 where viewModel.state.timelineState.itemViewStates.first?.identifier != remoteItem.id {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -451,7 +572,9 @@ extension TimelineViewModelTests {
         redactionViewModel.state.canCurrentUserRedactSelf = true
         redactionViewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: localItem.id, action: .selectMessages))
         redactionController.timelineItems = [remoteItem]
-        redactionController.callbacks.send(.updatedTimelineItems(timelineItems: [remoteItem], isSwitchingTimelines: false))
+        redactionController.callbacks.send(.updatedTimelineItems(timelineItems: [remoteItem],
+                                                                 isSwitchingTimelines: false,
+                                                                 providerGeneration: redactionController.timelineItemsProviderGeneration))
         for _ in 0..<100 where redactionViewModel.state.timelineState.itemViewStates.first?.identifier != remoteItem.id {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -461,6 +584,51 @@ extension TimelineViewModelTests {
         }
 
         #expect(redactionController.redactedEventOrTransactionIDs == [.eventID("event")])
+    }
+
+    @Test
+    func sameIdentityUpdatesRefreshAndRemoveSelectionCapabilities() async throws {
+        let item = makeProviderLockItem(eventID: "capability-update")
+        let pollItem = PollRoomTimelineItem(id: item.id,
+                                            poll: .disclosed(),
+                                            body: "Poll",
+                                            timestamp: item.timestamp,
+                                            isOutgoing: item.isOutgoing,
+                                            isEditable: false,
+                                            canBeRepliedTo: true,
+                                            sender: item.sender,
+                                            properties: .init())
+        let timelineController = MockTimelineController(timelineItems: [item])
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.state.canCurrentUserRedactOthers = true
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+        #expect(viewModel.state.messageSelectionState.canForwardSelectedMessages)
+        #expect(viewModel.state.messageSelectionState.canRedactSelectedMessages)
+
+        viewModel.state.canCurrentUserRedactOthers = false
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [item],
+                                                                isSwitchingTimelines: false,
+                                                                providerGeneration: timelineController.timelineItemsProviderGeneration))
+        for _ in 0..<100 where viewModel.state.messageSelectionState.canRedactSelectedMessages {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(viewModel.state.messageSelectionState.isActive)
+        #expect(viewModel.state.messageSelectionState.canForwardSelectedMessages)
+        #expect(!viewModel.state.messageSelectionState.canRedactSelectedMessages)
+
+        timelineController.timelineItems = [pollItem]
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [pollItem],
+                                                                isSwitchingTimelines: false,
+                                                                providerGeneration: timelineController.timelineItemsProviderGeneration))
+        for _ in 0..<100 where viewModel.state.messageSelectionState.isActive {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(!viewModel.state.messageSelectionState.isActive)
+        #expect(viewModel.state.messageSelectionState.selectedCount == 0)
+        #expect(!viewModel.state.messageSelectionState.canForwardSelectedMessages)
+        #expect(!viewModel.state.messageSelectionState.canRedactSelectedMessages)
     }
 
     @Test

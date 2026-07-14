@@ -29,11 +29,12 @@ class TimelineController: TimelineControllerProtocol {
     }
 
     private var providerMutationGeneration: UInt = 0
-    private var activeProviderGeneration: UInt = 0
+    private(set) var activeProviderGeneration: UInt = 0
     private var isProviderMutationLocked = false
     private var activeProviderLease: TimelineProviderLease?
     
     private(set) var timelineItems = [RoomTimelineItemProtocol]()
+    private(set) var timelineItemsProviderGeneration: UInt = 0
     
     private(set) var paginationState: TimelinePaginationState = .initial {
         didSet {
@@ -106,7 +107,8 @@ class TimelineController: TimelineControllerProtocol {
     }
 
     func acquireProviderLease() -> TimelineProviderLease? {
-        guard !isProviderMutationLocked else { return nil }
+        guard !isProviderMutationLocked,
+              timelineItemsProviderGeneration == activeProviderGeneration else { return nil }
         providerMutationGeneration &+= 1
         isProviderMutationLocked = true
         let lease = TimelineProviderLease(mutationGeneration: providerMutationGeneration,
@@ -562,8 +564,11 @@ class TimelineController: TimelineControllerProtocol {
         }
         
         timelineItems = newTimelineItems
+        timelineItemsProviderGeneration = providerGeneration
         
-        callbacks.send(.updatedTimelineItems(timelineItems: newTimelineItems, isSwitchingTimelines: isNewTimeline))
+        callbacks.send(.updatedTimelineItems(timelineItems: newTimelineItems,
+                                             isSwitchingTimelines: isNewTimeline,
+                                             providerGeneration: providerGeneration))
         guard providerGeneration == activeProviderGeneration else { return }
         self.paginationState = paginationState
     }

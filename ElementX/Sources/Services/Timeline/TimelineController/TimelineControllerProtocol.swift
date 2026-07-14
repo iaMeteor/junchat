@@ -11,7 +11,9 @@ import MatrixRustSDK
 import SwiftUI
 
 enum TimelineControllerCallback {
-    case updatedTimelineItems(timelineItems: [RoomTimelineItemProtocol], isSwitchingTimelines: Bool)
+    case updatedTimelineItems(timelineItems: [RoomTimelineItemProtocol],
+                              isSwitchingTimelines: Bool,
+                              providerGeneration: UInt)
     case paginationState(TimelinePaginationState)
     case isLive(Bool)
 }
@@ -58,6 +60,8 @@ protocol TimelineControllerProtocol {
     
     /// The currently known items, use only for setting up the intial state.
     var timelineItems: [RoomTimelineItemProtocol] { get }
+    var timelineItemsProviderGeneration: UInt { get }
+    var activeProviderGeneration: UInt { get }
     
     /// The current pagination state, use only for setting up the intial state
     var paginationState: TimelinePaginationState { get }

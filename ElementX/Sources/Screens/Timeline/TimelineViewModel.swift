@@ -56,6 +56,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private var prepareMessageForwardingTask: Task<Void, Never>?
     private var messageForwardingPreparationGeneration = 0
     private var messageSelectionProviderLease: TimelineProviderLease?
+    private var renderedProviderGeneration: UInt
 
     init(roomProxy: JoinedRoomProxyProtocol,
          focussedEventID: String? = nil,
@@ -81,6 +82,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         self.emojiProvider = emojiProvider
         self.timelineControllerFactory = timelineControllerFactory
         self.privacyModeAuthorityTimeout = privacyModeAuthorityTimeout
+        renderedProviderGeneration = timelineController.timelineItemsProviderGeneration
 
         let voiceMessageRecorder = VoiceMessageRecorder(audioRecorder: AudioRecorder(), mediaPlayerProvider: mediaPlayerProvider)
 
@@ -501,11 +503,17 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                 guard let self else { return }
 
                 switch callback {
-                case .updatedTimelineItems(let updatedItems, let isSwitchingTimelines):
+                case .updatedTimelineItems(let updatedItems, let isSwitchingTimelines, let providerGeneration):
+                    guard providerGeneration == timelineController.activeProviderGeneration else { return }
                     if prepareMessageForwardingTask != nil {
                         cancelMessageForwardingPreparation()
                     }
-                    reconcileMessageSelection(with: updatedItems)
+                    if providerGeneration == renderedProviderGeneration {
+                        reconcileMessageSelection(with: updatedItems)
+                    } else {
+                        setMessageSelectionState(.init())
+                        renderedProviderGeneration = providerGeneration
+                    }
                     buildTimelineViews(timelineItems: updatedItems, isSwitchingTimelines: isSwitchingTimelines)
 
                     if !updatedItems.isEmpty {
@@ -895,18 +903,21 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         for timelineItem in timelineItems {
             guard let previousItem = state.timelineState.itemsDictionary[timelineItem.id.uniqueID],
                   let previousID = previousItem.identifier.eventOrTransactionID,
-                  selectionState.isSelected(previousID),
-                  let eventTimelineItem = timelineItem as? EventBasedTimelineItemProtocol,
+                  selectionState.isSelected(previousID) else {
+                continue
+            }
+
+            guard let eventTimelineItem = timelineItem as? EventBasedTimelineItemProtocol,
                   let capabilities = TimelineMessageSelectionEligibility.capabilities(for: eventTimelineItem,
                                                                                       canCurrentUserRedactSelf: state.canCurrentUserRedactSelf,
-                                                                                      canCurrentUserRedactOthers: state.canCurrentUserRedactOthers),
-                  previousID != capabilities.id else {
+                                                                                      canCurrentUserRedactOthers: state.canCurrentUserRedactOthers) else {
+                selectionState.remove(previousID)
                 continue
             }
 
             selectionState.replace(previousID, with: capabilities)
         }
-        state.messageSelectionState = selectionState
+        setMessageSelectionState(selectionState)
     }
 
     private func sendReadReceiptIfNeeded(for lastVisibleItemID: TimelineItemIdentifier) async {
