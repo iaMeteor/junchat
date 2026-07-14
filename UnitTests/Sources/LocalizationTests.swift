@@ -76,7 +76,7 @@ final class LocalizationTests {
         #expect(UntranslatedL10n.untranslated == "未翻译")
         #expect(UntranslatedL10n.untranslatedPlural(1) == "1 个未翻译项目")
         #expect(UntranslatedL10n.untranslatedPlural(5) == "5 个未翻译项目")
-        #expect(UntranslatedL10n.screenMessageForwardingProgressAccessibilityValue(2, 3) == "2 / 3")
+        #expect(UntranslatedL10n.screenMessageForwardingProgressAccessibilityValue(2, 3) == "第 2 个，共 3 个")
     }
 
     @Test
@@ -101,7 +101,7 @@ final class LocalizationTests {
     @Test
     func messageForwardingProgressAccessibilityFormatExistsInEverySupportedResource() throws {
         #expect(try untranslatedString("screen_message_forwarding_progress_accessibility_value", language: "en") == "%1$d of %2$d")
-        #expect(try untranslatedString("screen_message_forwarding_progress_accessibility_value", language: "zh-Hans") == "%1$d / %2$d")
+        #expect(try untranslatedString("screen_message_forwarding_progress_accessibility_value", language: "zh-Hans") == "第 %1$d 个，共 %2$d 个")
         #expect(try untranslatedString("screen_message_forwarding_progress_accessibility_value", language: "zh-Hant-TW") == "第 %1$d 個，共 %2$d 個")
     }
 
