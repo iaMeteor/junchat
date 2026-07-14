@@ -541,12 +541,69 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     @Test
+    func twoScenesCannotQueueOrCleanUpTheSameAdmission() async throws {
+        let suiteName = "MessageForwardingScreenViewModelTests.\(UUID().uuidString)"
+        let userDefaults = try #require(UserDefaults(suiteName: suiteName))
+        userDefaults.removePersistentDomain(forName: suiteName)
+        defer { userDefaults.removePersistentDomain(forName: suiteName) }
+        let firstStore = MessageForwardingLedgerStore(userDefaults: userDefaults)
+        let secondStore = MessageForwardingLedgerStore(userDefaults: userDefaults)
+        let targetTimeline = TimelineProxyMock(.init())
+        let sendGate = ForwardingSendGate()
+        targetTimeline.queueMessageEventContentClosure = { _ in
+            await sendGate.wait()
+            return .success(SendHandleSDKMock())
+        }
+        let firstViewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                           targetTimeline: targetTimeline,
+                                           ledgerStore: firstStore)
+        let secondViewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                            targetTimeline: targetTimeline,
+                                            ledgerStore: secondStore)
+        let firstContext = firstViewModel.context
+        let secondContext = secondViewModel.context
+        firstContext.send(viewAction: .selectRoom(roomID: "2"))
+        secondContext.send(viewAction: .selectRoom(roomID: "2"))
+        let firstQueued = deferFulfillment(firstViewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
+            return true
+        }
+
+        firstContext.send(viewAction: .send)
+        try await waitForSendCount(1, timeline: targetTimeline)
+        secondViewModel.confirmForwardingCompleted()
+        #expect(firstStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                 destinationRoomID: "2",
+                                 item: forwardingItem) == .admitting)
+
+        secondContext.send(viewAction: .send)
+        for _ in 0..<100 {
+            if targetTimeline.queueMessageEventContentCallsCount > 1 ||
+                secondContext.viewState.forwardingProgress?.unknownCount == 1 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 1)
+        #expect(secondContext.viewState.forwardingProgress?.unknownCount == 1)
+        secondContext.send(viewAction: .send)
+        #expect(secondContext.viewState.bindings.isUnknownOutcomeResolutionPresented)
+        secondContext.send(viewAction: .sendUnknownAgain)
+        #expect(secondContext.viewState.bindings.isUnknownOutcomeResolutionPresented)
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 1)
+        #expect(firstStore.state(accountID: RoomMemberProxyMock.mockMe.userID,
+                                 destinationRoomID: "2",
+                                 item: forwardingItem) == .admitting)
+        sendGate.open()
+        try await firstQueued.fulfill()
+        try await waitForCondition { secondContext.viewState.forwardingProgress?.isBusy != true }
+    }
+
+    @Test
     func reconstructedAdmissionRequiresExplicitResolutionAndIsNotResent() async throws {
         let ledgerStore = InMemoryMessageForwardingLedgerStore()
-        #expect(ledgerStore.setState(.admitted,
-                                     accountID: RoomMemberProxyMock.mockMe.userID,
-                                     destinationRoomID: "2",
-                                     item: forwardingItem) == .stored)
+        persistAdmission(.admitted, item: forwardingItem, in: ledgerStore)
         let targetTimeline = TimelineProxyMock(.init())
         let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
                                       targetTimeline: targetTimeline,
@@ -574,10 +631,7 @@ struct MessageForwardingScreenViewModelTests {
     @Test
     func explicitSendAgainRequeuesAnUnknownAdmission() async throws {
         let ledgerStore = InMemoryMessageForwardingLedgerStore()
-        #expect(ledgerStore.setState(.admitted,
-                                     accountID: RoomMemberProxyMock.mockMe.userID,
-                                     destinationRoomID: "2",
-                                     item: forwardingItem) == .stored)
+        persistAdmission(.admitted, item: forwardingItem, in: ledgerStore)
         let targetTimeline = TimelineProxyMock(.init())
         let viewModel = makeViewModel(forwardingBatch: .init(firstItem: forwardingItem),
                                       targetTimeline: targetTimeline,
@@ -730,6 +784,21 @@ struct MessageForwardingScreenViewModelTests {
         return .init(firstItem: items[0], remainingItems: Array(items.dropFirst()))
     }
 
+    private func persistAdmission(_ state: MessageForwardingLedgerState,
+                                  item: MessageForwardingItem,
+                                  in ledgerStore: MessageForwardingLedgerStoreProtocol) {
+        let owner = MessageForwardingLedgerOwner(launchID: "previous-launch", reservationID: UUID().uuidString)
+        #expect(ledgerStore.reserveAdmissions(owner: owner,
+                                              accountID: RoomMemberProxyMock.mockMe.userID,
+                                              destinationRoomID: "2",
+                                              items: [item]) == .stored)
+        #expect(ledgerStore.setState(state,
+                                     owner: owner,
+                                     accountID: RoomMemberProxyMock.mockMe.userID,
+                                     destinationRoomID: "2",
+                                     item: item) == .stored)
+    }
+
     private func makeViewModel(forwardingBatch: MessageForwardingBatch,
                                targetTimeline: TimelineProxyProtocol,
                                userIndicatorController: UserIndicatorControllerProtocol? = nil,
@@ -786,36 +855,56 @@ private final class InMemoryMessageForwardingLedgerStore: MessageForwardingLedge
         let item: MessageForwardingItem
     }
 
-    private var states = [Key: MessageForwardingLedgerState]()
+    private struct Entry {
+        var state: MessageForwardingLedgerState
+        let owner: MessageForwardingLedgerOwner
+    }
+
+    private var entries = [Key: Entry]()
 
     func state(accountID: String,
                destinationRoomID: String,
                item: MessageForwardingItem) -> MessageForwardingLedgerState? {
-        states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)]
+        entries[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)]?.state
     }
 
-    func reserveAdmissions(accountID: String,
+    func reserveAdmissions(owner: MessageForwardingLedgerOwner,
+                           accountID: String,
                            destinationRoomID: String,
                            items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult {
+        let keys = items.map { Key(accountID: accountID, destinationRoomID: destinationRoomID, item: $0) }
+        guard keys.allSatisfy({ entries[$0] == nil }) else { return .alreadyReserved }
         for item in items {
-            states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)] = .admitting
+            entries[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)] = .init(state: .admitting,
+                                                                                                         owner: owner)
         }
         return .stored
     }
 
     func setState(_ state: MessageForwardingLedgerState,
+                  owner: MessageForwardingLedgerOwner,
                   accountID: String,
                   destinationRoomID: String,
                   item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
-        states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)] = state
+        let key = Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)
+        guard var entry = entries[key], entry.owner == owner else { return .notOwner }
+        entry.state = state
+        entries[key] = entry
         return .stored
     }
 
-    func removeStates(accountID: String,
+    func removeStates(owner: MessageForwardingLedgerOwner,
+                      accountID: String,
                       destinationRoomID: String,
-                      items: [MessageForwardingItem]) -> Bool {
+                      items: [MessageForwardingItem],
+                      includingPreviousLaunches: Bool) -> Bool {
+        let keys = items.map { Key(accountID: accountID, destinationRoomID: destinationRoomID, item: $0) }
+        for key in keys {
+            guard let entry = entries[key], entry.owner != owner else { continue }
+            guard includingPreviousLaunches, entry.owner.launchID != owner.launchID else { return false }
+        }
         for item in items {
-            states.removeValue(forKey: Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item))
+            entries.removeValue(forKey: Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item))
         }
         return true
     }
@@ -828,22 +917,26 @@ private final class CapacityExceededMessageForwardingLedgerStore: MessageForward
         nil
     }
 
-    func reserveAdmissions(accountID: String,
+    func reserveAdmissions(owner: MessageForwardingLedgerOwner,
+                           accountID: String,
                            destinationRoomID: String,
                            items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult {
         .capacityExceeded
     }
 
     func setState(_ state: MessageForwardingLedgerState,
+                  owner: MessageForwardingLedgerOwner,
                   accountID: String,
                   destinationRoomID: String,
                   item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
         .capacityExceeded
     }
 
-    func removeStates(accountID: String,
+    func removeStates(owner: MessageForwardingLedgerOwner,
+                      accountID: String,
                       destinationRoomID: String,
-                      items: [MessageForwardingItem]) -> Bool {
+                      items: [MessageForwardingItem],
+                      includingPreviousLaunches: Bool) -> Bool {
         true
     }
 }
@@ -857,13 +950,15 @@ private final class PartialCapacityMessageForwardingLedgerStore: MessageForwardi
         nil
     }
 
-    func reserveAdmissions(accountID: String,
+    func reserveAdmissions(owner: MessageForwardingLedgerOwner,
+                           accountID: String,
                            destinationRoomID: String,
                            items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult {
         .capacityExceeded
     }
 
     func setState(_ state: MessageForwardingLedgerState,
+                  owner: MessageForwardingLedgerOwner,
                   accountID: String,
                   destinationRoomID: String,
                   item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
@@ -874,9 +969,11 @@ private final class PartialCapacityMessageForwardingLedgerStore: MessageForwardi
         return .stored
     }
 
-    func removeStates(accountID: String,
+    func removeStates(owner: MessageForwardingLedgerOwner,
+                      accountID: String,
                       destinationRoomID: String,
-                      items: [MessageForwardingItem]) -> Bool {
+                      items: [MessageForwardingItem],
+                      includingPreviousLaunches: Bool) -> Bool {
         true
     }
 }

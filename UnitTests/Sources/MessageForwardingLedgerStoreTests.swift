@@ -15,9 +15,15 @@ struct MessageForwardingLedgerStoreTests {
         let testDefaults = try makeTestDefaults()
         defer { testDefaults.cleanup() }
         let item = makeItem(eventID: "$event")
+        let owner = MessageForwardingLedgerOwner()
 
         var store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: [item]) == .stored)
         #expect(store.setState(.admitted,
+                               owner: owner,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
                                item: item) == .stored)
@@ -36,11 +42,12 @@ struct MessageForwardingLedgerStoreTests {
         let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
         let item = makeItem(eventID: "$event")
         let otherItem = makeItem(eventID: "$other-event")
+        let owner = MessageForwardingLedgerOwner()
 
-        #expect(store.setState(.admitting,
-                               accountID: "@alice:example.org",
-                               destinationRoomID: "!destination:example.org",
-                               item: item) == .stored)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: [item]) == .stored)
 
         #expect(store.state(accountID: "@bob:example.org",
                             destinationRoomID: "!destination:example.org",
@@ -60,19 +67,28 @@ struct MessageForwardingLedgerStoreTests {
         let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
         let firstItem = makeItem(eventID: "$first")
         let secondItem = makeItem(eventID: "$second")
+        let owner = MessageForwardingLedgerOwner()
 
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: [firstItem, secondItem]) == .stored)
         #expect(store.setState(.admitted,
+                               owner: owner,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
                                item: firstItem) == .stored)
         #expect(store.setState(.unknown,
+                               owner: owner,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
                                item: secondItem) == .stored)
 
-        #expect(store.removeStates(accountID: "@alice:example.org",
+        #expect(store.removeStates(owner: owner,
+                                   accountID: "@alice:example.org",
                                    destinationRoomID: "!destination:example.org",
-                                   items: [firstItem]))
+                                   items: [firstItem],
+                                   includingPreviousLaunches: false))
         #expect(store.state(accountID: "@alice:example.org",
                             destinationRoomID: "!destination:example.org",
                             item: firstItem) == nil)
@@ -80,9 +96,11 @@ struct MessageForwardingLedgerStoreTests {
                             destinationRoomID: "!destination:example.org",
                             item: secondItem) == .unknown)
 
-        #expect(store.removeStates(accountID: "@alice:example.org",
+        #expect(store.removeStates(owner: owner,
+                                   accountID: "@alice:example.org",
                                    destinationRoomID: "!destination:example.org",
-                                   items: [secondItem]))
+                                   items: [secondItem],
+                                   includingPreviousLaunches: false))
         let domain = testDefaults.userDefaults.persistentDomain(forName: testDefaults.suiteName)
         #expect(domain == nil || domain?.isEmpty == true)
     }
@@ -94,8 +112,14 @@ struct MessageForwardingLedgerStoreTests {
         let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
         let identifiers = ["@alice:example.org", "!destination:example.org", "!source:example.org", "$event:example.org"]
         let item = makeItem(eventID: identifiers[3], sourceRoomID: identifiers[2])
+        let owner = MessageForwardingLedgerOwner()
 
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: identifiers[0],
+                                        destinationRoomID: identifiers[1],
+                                        items: [item]) == .stored)
         #expect(store.setState(.admitted,
+                               owner: owner,
                                accountID: identifiers[0],
                                destinationRoomID: identifiers[1],
                                item: item) == .stored)
@@ -113,23 +137,34 @@ struct MessageForwardingLedgerStoreTests {
         let firstItem = makeItem(eventID: "$first")
         let secondItem = makeItem(eventID: "$second")
         let refusedItem = makeItem(eventID: "$refused")
+        let owner = MessageForwardingLedgerOwner()
         var store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults, maximumEntryCount: 2)
 
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!first-destination:example.org",
+                                        items: [firstItem]) == .stored)
         #expect(store.setState(.unknown,
+                               owner: owner,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!first-destination:example.org",
                                item: firstItem) == .stored)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!second-destination:example.org",
+                                        items: [secondItem]) == .stored)
         #expect(store.setState(.admitted,
+                               owner: owner,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!second-destination:example.org",
                                item: secondItem) == .stored)
 
         store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults, maximumEntryCount: 2)
 
-        #expect(store.setState(.admitting,
-                               accountID: "@alice:example.org",
-                               destinationRoomID: "!third-destination:example.org",
-                               item: refusedItem) == .capacityExceeded)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!third-destination:example.org",
+                                        items: [refusedItem]) == .capacityExceeded)
         #expect(store.state(accountID: "@alice:example.org",
                             destinationRoomID: "!first-destination:example.org",
                             item: firstItem) == .unknown)
@@ -139,10 +174,10 @@ struct MessageForwardingLedgerStoreTests {
         #expect(store.state(accountID: "@alice:example.org",
                             destinationRoomID: "!third-destination:example.org",
                             item: refusedItem) == nil)
-        #expect(store.setState(.admitting,
-                               accountID: "@bob:example.org",
-                               destinationRoomID: "!third-destination:example.org",
-                               item: refusedItem) == .stored)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@bob:example.org",
+                                        destinationRoomID: "!third-destination:example.org",
+                                        items: [refusedItem]) == .stored)
     }
 
     @Test
@@ -152,30 +187,34 @@ struct MessageForwardingLedgerStoreTests {
         let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults, maximumEntryCount: 1)
         let firstItem = makeItem(eventID: "$first")
         let secondItem = makeItem(eventID: "$second")
+        let owner = MessageForwardingLedgerOwner()
 
-        #expect(store.setState(.admitting,
-                               accountID: "@alice:example.org",
-                               destinationRoomID: "!destination:example.org",
-                               item: firstItem) == .stored)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: [firstItem]) == .stored)
         #expect(store.setState(.unknown,
+                               owner: owner,
                                accountID: "@alice:example.org",
                                destinationRoomID: "!destination:example.org",
                                item: firstItem) == .stored)
-        #expect(store.setState(.admitting,
-                               accountID: "@alice:example.org",
-                               destinationRoomID: "!destination:example.org",
-                               item: secondItem) == .capacityExceeded)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: [secondItem]) == .capacityExceeded)
         #expect(store.state(accountID: "@alice:example.org",
                             destinationRoomID: "!destination:example.org",
                             item: firstItem) == .unknown)
 
-        #expect(store.removeStates(accountID: "@alice:example.org",
+        #expect(store.removeStates(owner: owner,
+                                   accountID: "@alice:example.org",
                                    destinationRoomID: "!destination:example.org",
-                                   items: [firstItem]))
-        #expect(store.setState(.admitting,
-                               accountID: "@alice:example.org",
-                               destinationRoomID: "!destination:example.org",
-                               item: secondItem) == .stored)
+                                   items: [firstItem],
+                                   includingPreviousLaunches: false))
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: [secondItem]) == .stored)
     }
 
     @Test
@@ -186,8 +225,14 @@ struct MessageForwardingLedgerStoreTests {
         let destinationRoomID = "!destination:example.org"
         let admittedItem = makeItem(eventID: "$admitted")
         let newItem = makeItem(eventID: "$new")
+        let owner = MessageForwardingLedgerOwner()
         var store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: accountID,
+                                        destinationRoomID: destinationRoomID,
+                                        items: [admittedItem]) == .stored)
         #expect(store.setState(.admitted,
+                               owner: owner,
                                accountID: accountID,
                                destinationRoomID: destinationRoomID,
                                item: admittedItem) == .stored)
@@ -202,14 +247,173 @@ struct MessageForwardingLedgerStoreTests {
         #expect(store.state(accountID: accountID,
                             destinationRoomID: destinationRoomID,
                             item: admittedItem) == .unknown)
-        #expect(!store.removeStates(accountID: accountID,
+        #expect(!store.removeStates(owner: owner,
+                                    accountID: accountID,
                                     destinationRoomID: destinationRoomID,
-                                    items: [admittedItem]))
+                                    items: [admittedItem],
+                                    includingPreviousLaunches: false))
         #expect(store.setState(.admitting,
+                               owner: owner,
                                accountID: accountID,
                                destinationRoomID: destinationRoomID,
                                item: newItem) == .persistenceFailed)
         #expect(testDefaults.userDefaults.data(forKey: ledgerKey) == corruptLedger)
+    }
+
+    @Test
+    func existingReservationRejectsNonOwnerTransitionsAndRemoval() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let firstStore = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+        let secondStore = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+        let item = makeItem(eventID: "$exclusive")
+        let accountID = "@alice:example.org"
+        let destinationRoomID = "!destination:example.org"
+        let firstOwner = MessageForwardingLedgerOwner()
+        let secondOwner = MessageForwardingLedgerOwner()
+
+        #expect(firstStore.reserveAdmissions(owner: firstOwner,
+                                             accountID: accountID,
+                                             destinationRoomID: destinationRoomID,
+                                             items: [item]) == .stored)
+        #expect(secondStore.reserveAdmissions(owner: secondOwner,
+                                              accountID: accountID,
+                                              destinationRoomID: destinationRoomID,
+                                              items: [item]) == .alreadyReserved)
+        #expect(secondStore.setState(.unknown,
+                                     owner: secondOwner,
+                                     accountID: accountID,
+                                     destinationRoomID: destinationRoomID,
+                                     item: item) == .notOwner)
+        #expect(!secondStore.removeStates(owner: secondOwner,
+                                          accountID: accountID,
+                                          destinationRoomID: destinationRoomID,
+                                          items: [item],
+                                          includingPreviousLaunches: false))
+        #expect(!secondStore.removeStates(owner: secondOwner,
+                                          accountID: accountID,
+                                          destinationRoomID: destinationRoomID,
+                                          items: [item],
+                                          includingPreviousLaunches: true))
+        #expect(firstStore.state(accountID: accountID,
+                                 destinationRoomID: destinationRoomID,
+                                 item: item) == .admitting)
+    }
+
+    @Test
+    func previousLaunchReservationRequiresExplicitResolution() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let item = makeItem(eventID: "$previous-launch")
+        let accountID = "@alice:example.org"
+        let destinationRoomID = "!destination:example.org"
+        let previousOwner = MessageForwardingLedgerOwner(launchID: "previous-launch", reservationID: "reservation")
+        let currentOwner = MessageForwardingLedgerOwner(launchID: "current-launch", reservationID: "reservation")
+        var store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+
+        #expect(store.reserveAdmissions(owner: previousOwner,
+                                        accountID: accountID,
+                                        destinationRoomID: destinationRoomID,
+                                        items: [item]) == .stored)
+        #expect(store.setState(.unknown,
+                               owner: previousOwner,
+                               accountID: accountID,
+                               destinationRoomID: destinationRoomID,
+                               item: item) == .stored)
+
+        store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+
+        #expect(store.setState(.admitted,
+                               owner: currentOwner,
+                               accountID: accountID,
+                               destinationRoomID: destinationRoomID,
+                               item: item) == .notOwner)
+        #expect(!store.removeStates(owner: currentOwner,
+                                    accountID: accountID,
+                                    destinationRoomID: destinationRoomID,
+                                    items: [item],
+                                    includingPreviousLaunches: false))
+        #expect(store.removeStates(owner: currentOwner,
+                                   accountID: accountID,
+                                   destinationRoomID: destinationRoomID,
+                                   items: [item],
+                                   includingPreviousLaunches: true))
+        #expect(store.state(accountID: accountID,
+                            destinationRoomID: destinationRoomID,
+                            item: item) == nil)
+    }
+
+    @Test
+    func legacyReservationDecodesAndRequiresExplicitResolution() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let item = makeItem(eventID: "$legacy")
+        let accountID = "@alice:example.org"
+        let destinationRoomID = "!destination:example.org"
+        let legacyWriter = MessageForwardingLedgerOwner(launchID: "legacy-writer", reservationID: "reservation")
+        let currentOwner = MessageForwardingLedgerOwner(launchID: "current-launch", reservationID: "reservation")
+        var store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+        #expect(store.reserveAdmissions(owner: legacyWriter,
+                                        accountID: accountID,
+                                        destinationRoomID: destinationRoomID,
+                                        items: [item]) == .stored)
+
+        let domain = try #require(testDefaults.userDefaults.persistentDomain(forName: testDefaults.suiteName))
+        let ledgerKey = try #require(domain.keys.first)
+        let encodedLedger = try #require(testDefaults.userDefaults.data(forKey: ledgerKey))
+        var ledger = try #require(JSONSerialization.jsonObject(with: encodedLedger) as? [String: Any])
+        var destinations = try #require(ledger["destinations"] as? [String: Any])
+        let destinationKey = try #require(destinations.keys.first)
+        var destination = try #require(destinations[destinationKey] as? [String: Any])
+        let itemKey = try #require(destination.keys.first)
+        destination[itemKey] = MessageForwardingLedgerState.unknown.rawValue
+        destinations[destinationKey] = destination
+        ledger["destinations"] = destinations
+        try testDefaults.userDefaults.set(JSONSerialization.data(withJSONObject: ledger), forKey: ledgerKey)
+        #expect(testDefaults.userDefaults.synchronize())
+
+        store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+
+        #expect(store.state(accountID: accountID,
+                            destinationRoomID: destinationRoomID,
+                            item: item) == .unknown)
+        #expect(store.setState(.admitted,
+                               owner: currentOwner,
+                               accountID: accountID,
+                               destinationRoomID: destinationRoomID,
+                               item: item) == .notOwner)
+        #expect(!store.removeStates(owner: currentOwner,
+                                    accountID: accountID,
+                                    destinationRoomID: destinationRoomID,
+                                    items: [item],
+                                    includingPreviousLaunches: false))
+        #expect(store.removeStates(owner: currentOwner,
+                                   accountID: accountID,
+                                   destinationRoomID: destinationRoomID,
+                                   items: [item],
+                                   includingPreviousLaunches: true))
+    }
+
+    @Test
+    func concurrentReservationLoopsAdmitExactlyOneClaimant() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let runners = [
+            LedgerReservationRunner(store: .init(userDefaults: testDefaults.userDefaults), owner: .init()),
+            LedgerReservationRunner(store: .init(userDefaults: testDefaults.userDefaults), owner: .init())
+        ]
+        var storedCounts = [Int]()
+
+        for iteration in 0..<50 {
+            let item = makeItem(eventID: "$concurrent-\(iteration)")
+            let results = LedgerReservationResults()
+            DispatchQueue.concurrentPerform(iterations: runners.count) { index in
+                results.append(runners[index].reserve(item: item))
+            }
+            storedCounts.append(results.values.count { $0 == .stored })
+        }
+
+        #expect(storedCounts == Array(repeating: 1, count: 50))
     }
 
     private func makeItem(eventID: String, sourceRoomID: String = "!source:example.org") -> MessageForwardingItem {
@@ -221,6 +425,36 @@ struct MessageForwardingLedgerStoreTests {
     private func makeTestDefaults() throws -> TestUserDefaults {
         let suiteName = "MessageForwardingLedgerStoreTests.\(UUID().uuidString)"
         return try TestUserDefaults(suiteName: suiteName)
+    }
+}
+
+private final class LedgerReservationRunner: @unchecked Sendable {
+    private let store: MessageForwardingLedgerStore
+    private let owner: MessageForwardingLedgerOwner
+
+    init(store: MessageForwardingLedgerStore, owner: MessageForwardingLedgerOwner) {
+        self.store = store
+        self.owner = owner
+    }
+
+    func reserve(item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
+        store.reserveAdmissions(owner: owner,
+                                accountID: "@alice:example.org",
+                                destinationRoomID: "!destination:example.org",
+                                items: [item])
+    }
+}
+
+private final class LedgerReservationResults: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results = [MessageForwardingLedgerMutationResult]()
+
+    var values: [MessageForwardingLedgerMutationResult] {
+        lock.withLock { results }
+    }
+
+    func append(_ result: MessageForwardingLedgerMutationResult) {
+        lock.withLock { results.append(result) }
     }
 }
 

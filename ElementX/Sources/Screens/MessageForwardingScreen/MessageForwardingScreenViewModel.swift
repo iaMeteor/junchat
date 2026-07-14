@@ -18,6 +18,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     private let roomSummaryProvider: RoomSummaryProviderProtocol
     private let userIndicatorController: UserIndicatorControllerProtocol
     private let ledgerStore: MessageForwardingLedgerStoreProtocol
+    private let ledgerOwner: MessageForwardingLedgerOwner
     private var forwardingOperations: [MessageForwardingOperation]
     private var forwardTask: Task<Void, Never>?
     private var isCancellationRequested = false
@@ -34,6 +35,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
          roomSummaryProvider: RoomSummaryProviderProtocol,
          userIndicatorController: UserIndicatorControllerProtocol,
          ledgerStore: MessageForwardingLedgerStoreProtocol = MessageForwardingLedgerStore(userDefaults: AppSettings.sharedUserDefaults),
+         ledgerOwner: MessageForwardingLedgerOwner = .init(),
          notificationCenter: NotificationCenter = .default) {
         self.forwardingBatch = forwardingBatch
         forwardingOperations = forwardingBatch.items.map { MessageForwardingOperation(item: $0) }
@@ -41,6 +43,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         self.roomSummaryProvider = roomSummaryProvider
         self.userIndicatorController = userIndicatorController
         self.ledgerStore = ledgerStore
+        self.ledgerOwner = ledgerOwner
 
         super.init(initialViewState: MessageForwardingScreenViewState(), mediaProvider: userSession.mediaProvider)
 
@@ -102,9 +105,11 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
 
     func confirmForwardingCompleted() {
         guard let roomID = state.selectedRoomID else { return }
-        if !ledgerStore.removeStates(accountID: clientProxy.userID,
+        if !ledgerStore.removeStates(owner: ledgerOwner,
+                                     accountID: clientProxy.userID,
                                      destinationRoomID: roomID,
-                                     items: forwardingBatch.items) {
+                                     items: forwardingBatch.items,
+                                     includingPreviousLaunches: false) {
             MXLog.error("Failed clearing the message forwarding admission ledger.")
         }
     }
@@ -203,7 +208,8 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
 
         let reservableIndices = forwardingOperations.indices.filter { forwardingOperations[$0].status.shouldQueue }
         let reservableItems = reservableIndices.map { forwardingOperations[$0].item }
-        switch ledgerStore.reserveAdmissions(accountID: clientProxy.userID,
+        switch ledgerStore.reserveAdmissions(owner: ledgerOwner,
+                                             accountID: clientProxy.userID,
                                              destinationRoomID: roomID,
                                              items: reservableItems) {
         case .stored:
@@ -218,6 +224,15 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         case .persistenceFailed:
             markUnqueuedOperationsAsFailed()
             MXLog.error("Failed reserving message forwarding queue admissions.")
+            updateProgress(isQueueing: false, isCancelling: false)
+            return .queueingFailed
+        case .alreadyReserved:
+            restorePersistedOperations(for: roomID)
+            updateProgress(isQueueing: false, isCancelling: false)
+            return .alreadyReserved
+        case .notOwner:
+            markUnqueuedOperationsAsFailed()
+            MXLog.error("Failed reserving message forwarding queue admissions due to an ownership mismatch.")
             updateProgress(isQueueing: false, isCancelling: false)
             return .queueingFailed
         }
@@ -236,6 +251,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             case .success(let sendHandle):
                 forwardingOperations[index].status = .queued(sendHandle)
                 if ledgerStore.setState(.admitted,
+                                        owner: ledgerOwner,
                                         accountID: clientProxy.userID,
                                         destinationRoomID: roomID,
                                         item: forwardingOperations[index].item) != .stored {
@@ -243,9 +259,11 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
                 }
             case .failure(let error):
                 forwardingOperations[index].status = .queueingFailed
-                if !ledgerStore.removeStates(accountID: clientProxy.userID,
+                if !ledgerStore.removeStates(owner: ledgerOwner,
+                                             accountID: clientProxy.userID,
                                              destinationRoomID: roomID,
-                                             items: [forwardingOperations[index].item]) {
+                                             items: [forwardingOperations[index].item],
+                                             includingPreviousLaunches: false) {
                     MXLog.error("Failed clearing a rejected message forwarding admission.")
                 }
                 MXLog.error("Failed adding a forwarded message to the send queue: \(type(of: error))")
@@ -316,6 +334,17 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
 
     private func continueWithoutResendingUnknownOperations() {
         guard let roomID = state.selectedRoomID else { return }
+        let unknownItems = forwardingOperations.compactMap { operation in
+            operation.status.isUnknownOutcome ? operation.item : nil
+        }
+        guard ledgerStore.removeStates(owner: ledgerOwner,
+                                       accountID: clientProxy.userID,
+                                       destinationRoomID: roomID,
+                                       items: unknownItems,
+                                       includingPreviousLaunches: true) else {
+            MXLog.error("Failed resolving message forwarding admissions owned by another active scene.")
+            return
+        }
         state.bindings.isUnknownOutcomeResolutionPresented = false
         for index in forwardingOperations.indices where forwardingOperations[index].status.isUnknownOutcome {
             forwardingOperations[index].status = .acceptedByQueue
@@ -328,9 +357,14 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         let unknownItems = forwardingOperations.compactMap { operation in
             operation.status.isUnknownOutcome ? operation.item : nil
         }
-        _ = ledgerStore.removeStates(accountID: clientProxy.userID,
-                                     destinationRoomID: roomID,
-                                     items: unknownItems)
+        guard ledgerStore.removeStates(owner: ledgerOwner,
+                                       accountID: clientProxy.userID,
+                                       destinationRoomID: roomID,
+                                       items: unknownItems,
+                                       includingPreviousLaunches: true) else {
+            MXLog.error("Failed resolving message forwarding admissions owned by another active scene.")
+            return
+        }
         for index in forwardingOperations.indices where forwardingOperations[index].status.isUnknownOutcome {
             forwardingOperations[index].status = .pending
         }
@@ -370,9 +404,11 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
         let reservedIndices = forwardingOperations.indices.filter { forwardingOperations[$0].status.isReserved }
         if !reservedIndices.isEmpty, let roomID = state.selectedRoomID {
             let reservedItems = reservedIndices.map { forwardingOperations[$0].item }
-            if ledgerStore.removeStates(accountID: clientProxy.userID,
+            if ledgerStore.removeStates(owner: ledgerOwner,
+                                        accountID: clientProxy.userID,
                                         destinationRoomID: roomID,
-                                        items: reservedItems) {
+                                        items: reservedItems,
+                                        includingPreviousLaunches: false) {
                 for index in reservedIndices {
                     forwardingOperations[index].status = .cancelled
                 }
@@ -391,9 +427,11 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
                 if try await sendHandle.abort() {
                     forwardingOperations[index].status = .cancelled
                     if let roomID = state.selectedRoomID,
-                       !ledgerStore.removeStates(accountID: clientProxy.userID,
+                       !ledgerStore.removeStates(owner: ledgerOwner,
+                                                 accountID: clientProxy.userID,
                                                  destinationRoomID: roomID,
-                                                 items: [forwardingOperations[index].item]) {
+                                                 items: [forwardingOperations[index].item],
+                                                 includingPreviousLaunches: false) {
                         MXLog.error("Failed clearing an aborted message forwarding admission.")
                     }
                 } else {
@@ -424,6 +462,8 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingQueueFailed))
         case .capacityExceeded:
             userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingCapacityExceeded))
+        case .alreadyReserved:
+            break
         case .cancelled(let unretractableCount, let shouldDismiss):
             if unretractableCount > 0 {
                 userIndicatorController.submitIndicator(UserIndicator(title: UntranslatedL10n.screenMessageForwardingCancelledPartial(unretractableCount)))
@@ -439,6 +479,7 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     private func persistUnknownState(for item: MessageForwardingItem) {
         guard let roomID = state.selectedRoomID else { return }
         if ledgerStore.setState(.unknown,
+                                owner: ledgerOwner,
                                 accountID: clientProxy.userID,
                                 destinationRoomID: roomID,
                                 item: item) != .stored {
@@ -544,5 +585,6 @@ private enum MessageForwardingOutcome {
     case queued(roomID: String)
     case queueingFailed
     case capacityExceeded
+    case alreadyReserved
     case cancelled(unretractableCount: Int, shouldDismiss: Bool)
 }
