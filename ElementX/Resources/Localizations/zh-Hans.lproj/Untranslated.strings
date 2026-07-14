@@ -15,6 +15,7 @@
 "screen_message_forwarding_capacity_exceeded" = "无法继续安全转发，因为已保存的未确认转发过多。请先检查之前的目标聊天室并处理结果未知的转发。";
 "screen_message_forwarding_continue_without_resending" = "继续，但不重新发送";
 "screen_message_forwarding_outcome_unknown" = "部分消息可能已在发送队列中";
+"screen_message_forwarding_progress_accessibility_value" = "%1$d / %2$d";
 "screen_message_forwarding_queue_failed" = "部分消息未能加入发送队列";
 "screen_message_forwarding_resolution_message" = "为避免重复，今聊不会自动再次发送。请先检查目标聊天室；你可以继续但不重新发送，或选择再次发送。";
 "screen_message_forwarding_resolution_title" = "转发结果未知";

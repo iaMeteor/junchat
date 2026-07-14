@@ -1361,6 +1361,8 @@ private extension TimelineViewAction {
              .stopLiveLocationSharing,
              .focusOnEventID,
              .focusLive,
+             .scrollToBottom,
+             .paginateForwards,
              .displayPredecessorRoom:
             true
         default:

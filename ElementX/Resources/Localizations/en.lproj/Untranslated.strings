@@ -15,6 +15,7 @@
 "screen_message_forwarding_capacity_exceeded" = "No more messages can be forwarded safely because too many unresolved forwards are saved. Check earlier destinations and resolve an uncertain forward before trying again.";
 "screen_message_forwarding_continue_without_resending" = "Continue without resending";
 "screen_message_forwarding_outcome_unknown" = "Some messages may already be in the send queue";
+"screen_message_forwarding_progress_accessibility_value" = "%1$d of %2$d";
 "screen_message_forwarding_queue_failed" = "Some messages weren't added to the send queue";
 "screen_message_forwarding_resolution_message" = "To avoid duplicates, Junchat won't send them again automatically. Continue without resending, or send them again only after checking the destination.";
 "screen_message_forwarding_resolution_title" = "Forwarding outcome unknown";

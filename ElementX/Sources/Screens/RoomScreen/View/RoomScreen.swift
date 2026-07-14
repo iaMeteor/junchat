@@ -30,7 +30,8 @@ struct RoomScreen: View {
     var body: some View {
         TimelineView(timelineContext: timelineContext)
             .overlay(alignment: .bottomTrailing) {
-                TimelineScrollToBottomButton(isVisible: isAtBottomAndLive) {
+                TimelineScrollToBottomButton(isVisible: isAtBottomAndLive,
+                                             isInteractionLocked: isMessageSelectionActive) {
                     timelineContext.send(viewAction: .scrollToBottom)
                 }
                 .accessibilityIdentifier(A11yIdentifiers.roomScreen.scrollToBottom)

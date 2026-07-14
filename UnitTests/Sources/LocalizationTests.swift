@@ -76,6 +76,7 @@ final class LocalizationTests {
         #expect(UntranslatedL10n.untranslated == "未翻译")
         #expect(UntranslatedL10n.untranslatedPlural(1) == "1 个未翻译项目")
         #expect(UntranslatedL10n.untranslatedPlural(5) == "5 个未翻译项目")
+        #expect(UntranslatedL10n.screenMessageForwardingProgressAccessibilityValue(2, 3) == "2 / 3")
     }
 
     @Test
@@ -95,6 +96,13 @@ final class LocalizationTests {
         #expect(try untranslatedString("screen_contacts_load_error", language: "zh-Hant-TW") == "通訊錄載入失敗，請稍後再試。")
         #expect(try untranslatedString("screen_message_forwarding_capacity_exceeded", language: "zh-Hant-TW") == "無法繼續安全轉傳，因為已儲存的未確認轉傳過多。請先檢查之前的目標聊天室並處理結果未知的轉傳。")
         #expect(try untranslatedString("screen_room_message_selection_delete_confirmation_title", language: "zh-Hant-TW") == "刪除訊息？")
+    }
+
+    @Test
+    func messageForwardingProgressAccessibilityFormatExistsInEverySupportedResource() throws {
+        #expect(try untranslatedString("screen_message_forwarding_progress_accessibility_value", language: "en") == "%1$d of %2$d")
+        #expect(try untranslatedString("screen_message_forwarding_progress_accessibility_value", language: "zh-Hans") == "%1$d / %2$d")
+        #expect(try untranslatedString("screen_message_forwarding_progress_accessibility_value", language: "zh-Hant-TW") == "第 %1$d 個，共 %2$d 個")
     }
 
     @Test

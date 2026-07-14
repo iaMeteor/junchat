@@ -48,6 +48,10 @@ internal enum UntranslatedL10n {
   internal static var screenMessageForwardingContinueWithoutResending: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_continue_without_resending") }
   /// Some messages may already be in the send queue
   internal static var screenMessageForwardingOutcomeUnknown: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_outcome_unknown") }
+  /// %1$d of %2$d
+  internal static func screenMessageForwardingProgressAccessibilityValue(_ p1: Int, _ p2: Int) -> String {
+    return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_progress_accessibility_value", p1, p2)
+  }
   /// Some messages weren't added to the send queue
   internal static var screenMessageForwardingQueueFailed: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_queue_failed") }
   /// To avoid duplicates, Junchat won't send them again automatically. Continue without resending, or send them again only after checking the destination.

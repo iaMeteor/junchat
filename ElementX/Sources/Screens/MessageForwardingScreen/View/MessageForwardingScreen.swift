@@ -47,7 +47,7 @@ struct MessageForwardingScreen: View {
 
                         let resolvedCount = progress.queuedCount + progress.unknownCount
                         ProgressView(value: Double(resolvedCount), total: Double(progress.totalCount))
-                            .accessibilityValue("\(resolvedCount) / \(progress.totalCount)")
+                            .accessibilityValue(UntranslatedL10n.screenMessageForwardingProgressAccessibilityValue(resolvedCount, progress.totalCount))
                     }
                 }
             }

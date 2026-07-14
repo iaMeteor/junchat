@@ -1210,6 +1210,81 @@ extension TimelineViewModelTests {
     }
 
     @Test
+    func scrollToBottomButtonIsHiddenAndInertDuringMessageSelection() {
+        let available = TimelineScrollToBottomButtonState(isAtBottomAndLive: false, isInteractionLocked: false)
+        #expect(!available.isVisuallyHidden)
+        #expect(available.allowsHitTesting)
+        #expect(!available.isAccessibilityHidden)
+
+        let locked = TimelineScrollToBottomButtonState(isAtBottomAndLive: false, isInteractionLocked: true)
+        #expect(locked.isVisuallyHidden)
+        #expect(!locked.allowsHitTesting)
+        #expect(locked.isAccessibilityHidden)
+    }
+
+    @Test
+    func scrollToBottomCannotLeaveFocusedTimelineDuringMessageSelection() {
+        let item = TextRoomTimelineItem(eventID: "scroll-lock", sender: "alice")
+        let timelineController = MockTimelineController(timelineItems: [item])
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.state.timelineState.isLive = false
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+
+        viewModel.process(viewAction: .scrollToBottom)
+
+        #expect(timelineController.focusLiveCallCount == 0)
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
+    }
+
+    @Test
+    func automaticForwardPaginationCannotLeaveFocusedTimelineDuringMessageSelection() async throws {
+        let item = TextRoomTimelineItem(eventID: "pagination-lock", sender: "alice")
+        let timelineController = MockTimelineController(timelineItems: [item])
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.state.timelineState.isLive = false
+        viewModel.state.timelineState.paginationState = .init(backward: .idle, forward: .endReached)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+
+        viewModel.process(viewAction: .paginateForwards)
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(timelineController.paginateForwardsCallCount == 0)
+        #expect(timelineController.focusLiveCallCount == 0)
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
+    }
+
+    @Test
+    func scrollToBottomCancelsSuspendedPreparationWithoutForwardingFromOldProvider() async throws {
+        let item = TextRoomTimelineItem(eventID: "stale-provider", sender: "alice")
+        let contentGate = MessageEventContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let viewModel = makeViewModel(timelineController: timelineController)
+        viewModel.state.timelineState.isLive = false
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        let contentCompleted = deferFulfillment(contentGate.completions) { $0 == item.id }
+        let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(100)) { action in
+            guard case .displayMessageForwarding = action else { return false }
+            return true
+        }
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        viewModel.process(viewAction: .scrollToBottom)
+        contentGate.resume(itemID: item.id)
+
+        try await contentCompleted.fulfill()
+        try await noForward.fulfill()
+        #expect(timelineController.focusLiveCallCount == 0)
+        #expect(contentGate.cancelledIDs == [item.id])
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
+    }
+
+    @Test
     func sameIDEditCancelsSuspendedForwardingPreparation() async throws {
         let item = TextRoomTimelineItem(eventID: "edited", text: "Original", sender: "alice")
         let replacement = TextRoomTimelineItem(eventID: "edited", text: "Edited", sender: "alice")
