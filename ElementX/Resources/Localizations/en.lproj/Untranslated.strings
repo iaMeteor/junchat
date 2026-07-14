@@ -2,6 +2,7 @@
 "a11y_message_selection_label" = "Select message";
 "a11y_message_selection_not_selected" = "Not selected";
 "a11y_message_selection_selected" = "Selected";
+"action_select_messages" = "Select messages";
 "crypto_history_sharing_confirm_invite_dialog_content" = "You currently don’t have any chats with these contacts. Confirm inviting them to this room before continuing.";
 "crypto_history_sharing_confirm_invite_dialog_title" = "Invite new contacts to this room?";
 "crypto_history_sharing_confirm_start_chat_dialog_content" = "You currently don’t have any chats with this person. Confirm inviting them before continuing.";

@@ -2,6 +2,7 @@
 "a11y_message_selection_label" = "選取訊息";
 "a11y_message_selection_not_selected" = "未選取";
 "a11y_message_selection_selected" = "已選取";
+"action_select_messages" = "多選訊息";
 "crypto_history_sharing_confirm_invite_dialog_content" = "你目前還沒有與這些聯絡人聊天。繼續前請確認是否邀請他們加入此聊天室。";
 "crypto_history_sharing_confirm_invite_dialog_title" = "邀請新聯絡人加入此聊天室？";
 "crypto_history_sharing_confirm_start_chat_dialog_content" = "你目前還沒有與此人聊天。繼續前請確認是否邀請對方。";

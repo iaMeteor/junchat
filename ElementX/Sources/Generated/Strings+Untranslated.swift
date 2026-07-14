@@ -18,6 +18,8 @@ internal enum UntranslatedL10n {
   internal static var a11yMessageSelectionNotSelected: String { return UntranslatedL10n.tr("Untranslated", "a11y_message_selection_not_selected") }
   /// Selected
   internal static var a11yMessageSelectionSelected: String { return UntranslatedL10n.tr("Untranslated", "a11y_message_selection_selected") }
+  /// Select messages
+  internal static var actionSelectMessages: String { return UntranslatedL10n.tr("Untranslated", "action_select_messages") }
   /// You currently don’t have any chats with these contacts. Confirm inviting them to this room before continuing.
   internal static var cryptoHistorySharingConfirmInviteDialogContent: String { return UntranslatedL10n.tr("Untranslated", "crypto_history_sharing_confirm_invite_dialog_content") }
   /// Invite new contacts to this room?

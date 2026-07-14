@@ -82,17 +82,20 @@ final class LocalizationTests {
     @Test
     func contactsAndMessageSelectionStringsExistInEverySupportedResource() throws {
         #expect(try untranslatedString("a11y_contacts_refreshing", language: "en") == "Refreshing contacts")
+        #expect(try untranslatedString("action_select_messages", language: "en") == "Select messages")
         #expect(try untranslatedString("screen_contacts_load_error", language: "en") == "Contacts couldn't be loaded. Try again later.")
         #expect(try untranslatedString("screen_message_forwarding_capacity_exceeded", language: "en") ==
             "No more messages can be forwarded safely because too many unresolved forwards are saved. Check earlier destinations and resolve an uncertain forward before trying again.")
         #expect(try untranslatedString("screen_room_message_selection_delete_confirmation_title", language: "en") == "Delete messages?")
 
         #expect(try untranslatedString("a11y_contacts_refreshing", language: "zh-Hans") == "正在刷新通讯录")
+        #expect(try untranslatedString("action_select_messages", language: "zh-Hans") == "多选消息")
         #expect(try untranslatedString("screen_contacts_load_error", language: "zh-Hans") == "通讯录加载失败，请稍后重试。")
         #expect(try untranslatedString("screen_message_forwarding_capacity_exceeded", language: "zh-Hans") == "无法继续安全转发，因为已保存的未确认转发过多。请先检查之前的目标聊天室并处理结果未知的转发。")
         #expect(try untranslatedString("screen_room_message_selection_delete_confirmation_title", language: "zh-Hans") == "删除消息？")
 
         #expect(try untranslatedString("a11y_contacts_refreshing", language: "zh-Hant-TW") == "正在重新整理通訊錄")
+        #expect(try untranslatedString("action_select_messages", language: "zh-Hant-TW") == "多選訊息")
         #expect(try untranslatedString("screen_contacts_load_error", language: "zh-Hant-TW") == "通訊錄載入失敗，請稍後再試。")
         #expect(try untranslatedString("screen_message_forwarding_capacity_exceeded", language: "zh-Hant-TW") == "無法繼續安全轉傳，因為已儲存的未確認轉傳過多。請先檢查之前的目標聊天室並處理結果未知的轉傳。")
         #expect(try untranslatedString("screen_room_message_selection_delete_confirmation_title", language: "zh-Hant-TW") == "刪除訊息？")
