@@ -1303,7 +1303,7 @@ extension TimelineViewModelTests {
                                                    canBeRepliedTo: false,
                                                    sender: item.sender)
 
-        try await assertTimelineReplacementCancelsForwardingPreparation(item: item, replacement: replacement)
+        try await assertTimelineReplacementCancelsForwardingPreparation(item: item, replacement: replacement, selectionRemains: false)
     }
 
     @Test
@@ -1319,7 +1319,7 @@ extension TimelineViewModelTests {
                                                sender: item.sender,
                                                properties: .init())
 
-        try await assertTimelineReplacementCancelsForwardingPreparation(item: item, replacement: replacement)
+        try await assertTimelineReplacementCancelsForwardingPreparation(item: item, replacement: replacement, selectionRemains: false)
     }
 
     @Test
@@ -1606,7 +1606,8 @@ extension TimelineViewModelTests {
     }
 
     private func assertTimelineReplacementCancelsForwardingPreparation(item: TextRoomTimelineItem,
-                                                                       replacement: RoomTimelineItemProtocol) async throws {
+                                                                       replacement: RoomTimelineItemProtocol,
+                                                                       selectionRemains: Bool = true) async throws {
         let contentGate = MessageEventContentGate()
         let timelineController = MockTimelineController(timelineItems: [item])
         timelineController.messageEventContentClosure = { itemID in
@@ -1634,7 +1635,11 @@ extension TimelineViewModelTests {
         try await noForward.fulfill()
 
         #expect(contentGate.cancelledIDs == [item.id])
-        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
+        let selectionID = try #require(item.id.eventOrTransactionID)
+        let expectedSelectedIDs: Set<TimelineItemIdentifier.EventOrTransactionID> = selectionRemains ? [selectionID] : []
+        #expect(viewModel.state.messageSelectionState.selectedIDs == expectedSelectedIDs)
+        #expect(viewModel.state.messageSelectionState.isSelected(selectionID) == selectionRemains)
+        #expect(viewModel.state.messageSelectionState.isActive == selectionRemains)
     }
 }
 
