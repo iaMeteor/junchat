@@ -629,7 +629,7 @@ extension Array where Element == TimelineItemProxy {
     func firstEventTimelineItemUsingStableID(_ id: TimelineItemIdentifier) -> EventTimelineItem? {
         for item in self {
             if case let .event(eventTimelineItem) = item {
-                if eventTimelineItem.id.uniqueID == id.uniqueID {
+                if eventTimelineItem.id == id {
                     return eventTimelineItem.item
                 }
             }

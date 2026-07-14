@@ -114,6 +114,85 @@ extension TimelineViewModelTests {
     }
 
     @Test
+    func olderForwardPaginationCompletionCannotOverrideNewerFocusWhileUnlocked() async throws {
+        let item = makeProviderLockItem(eventID: "pagination-generation")
+        let timelineController = ProviderRaceTimelineController(timelineItems: [item])
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.state.timelineState.isLive = false
+        viewModel.state.timelineState.paginationState = .init(backward: .idle, forward: .endReached)
+
+        let paginationStarted = deferFulfillment(timelineController.paginationGate.started) { _ in true }
+        viewModel.process(viewAction: .paginateForwards)
+        try await paginationStarted.fulfill()
+
+        let focusStarted = deferFulfillment(timelineController.focusGate.started) { _ in true }
+        let focusTask = Task { await viewModel.focusOnEvent(eventID: "newer-focus") }
+        try await focusStarted.fulfill()
+        timelineController.focusGate.resume()
+        await focusTask.value
+        #expect(timelineController.source == .focussed)
+
+        let focusLiveAttempted = deferFulfillment(timelineController.focusLiveAttempts) { _ in true }
+        timelineController.paginationGate.resume()
+        try await focusLiveAttempted.fulfill()
+
+        #expect(timelineController.source == .focussed)
+    }
+
+    @Test
+    func olderSendCompletionCannotOverrideNewerFocusWhileUnlocked() async throws {
+        let item = makeProviderLockItem(eventID: "send-generation")
+        let timelineController = ProviderRaceTimelineController(timelineItems: [item])
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.state.timelineState.isLive = false
+
+        let sendStarted = deferFulfillment(timelineController.sendGate.started) { _ in true }
+        viewModel.process(composerAction: .sendMessage(plain: "message",
+                                                       html: nil,
+                                                       mode: .default,
+                                                       intentionalMentions: .init(userIDs: [], atRoom: false)))
+        try await sendStarted.fulfill()
+
+        let focusStarted = deferFulfillment(timelineController.focusGate.started) { _ in true }
+        let focusTask = Task { await viewModel.focusOnEvent(eventID: "newer-focus") }
+        try await focusStarted.fulfill()
+        timelineController.focusGate.resume()
+        await focusTask.value
+        #expect(timelineController.source == .focussed)
+
+        let focusLiveAttempted = deferFulfillment(timelineController.focusLiveAttempts) { _ in true }
+        timelineController.sendGate.resume()
+        try await focusLiveAttempted.fulfill()
+
+        #expect(timelineController.source == .focussed)
+    }
+
+    @Test
+    func directContextMenuForwardingHoldsTheSourceProviderUntilPreparationCompletes() async throws {
+        let item = makeProviderLockItem(eventID: "direct-forward-lease")
+        let contentGate = ProviderForwardingContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        let forwarded = deferFulfillment(viewModel.actions) { action in
+            guard case .displayMessageForwarding(let forwardingBatch) = action else { return false }
+            return forwardingBatch.items.map(\.id) == [item.id]
+        }
+
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .forward(itemID: item.id)))
+        try await contentRequested.fulfill()
+        await viewModel.focusOnEvent(eventID: "newer-focus")
+        let focusOnEventCallCount = timelineController.focusOnEventCallCount
+        contentGate.resume()
+        try await forwarded.fulfill()
+
+        #expect(focusOnEventCallCount == 0)
+    }
+
+    @Test
     func coordinatorDirectFocusIsIgnoredDuringMessageSelection() async {
         let item = makeProviderLockItem(eventID: "direct-focus-lock")
         let timelineController = MockTimelineController(timelineItems: [item])
@@ -180,6 +259,229 @@ extension TimelineViewModelTests {
         #expect(timelineController.timelineKind == .live)
     }
 
+    @Test
+    func olderFocusCompletionCannotOverrideNewerFocusWhileUnlocked() async throws {
+        let liveTimeline = try makeTimelineProxy(kind: .live)
+        let olderTimeline = try makeTimelineProxy(kind: .detached)
+        let newerTimeline = try makeTimelineProxy(kind: .pinned)
+        let roomProxy = JoinedRoomProxyMock(.init(name: ""))
+        roomProxy.timeline = liveTimeline
+        let olderFocusGate = TimelineOperationGate()
+        roomProxy.timelineFocusedOnEventEventIDNumberOfEventsClosure = { eventID, _ in
+            if eventID == "older" {
+                await olderFocusGate.wait()
+                return .success(olderTimeline)
+            }
+            return .success(newerTimeline)
+        }
+        let timelineController = makeTimelineController(roomProxy: roomProxy, timelineProxy: liveTimeline)
+        let olderToken = try #require(timelineController.providerMutationToken())
+
+        let olderFocusStarted = deferFulfillment(olderFocusGate.started) { _ in true }
+        let olderFocusTask = Task {
+            await timelineController.focusOnEvent("older", timelineSize: 100, using: olderToken)
+        }
+        try await olderFocusStarted.fulfill()
+
+        let newerToken = try #require(timelineController.providerMutationToken())
+        guard case .success = await timelineController.focusOnEvent("newer", timelineSize: 100, using: newerToken) else {
+            Issue.record("The newer focus should be accepted.")
+            return
+        }
+        #expect(timelineController.timelineKind == .pinned)
+
+        olderFocusGate.resume()
+        guard case .failure(.providerMutationInvalidated) = await olderFocusTask.value else {
+            Issue.record("The older focus should be invalidated by the newer accepted focus.")
+            return
+        }
+        #expect(timelineController.timelineKind == .pinned)
+    }
+
+    @Test
+    func olderFailedFocusCompletionIsInvalidatedByNewerMutation() async throws {
+        let liveTimeline = try makeTimelineProxy(kind: .live)
+        let roomProxy = JoinedRoomProxyMock(.init(name: ""))
+        roomProxy.timeline = liveTimeline
+        let olderFocusGate = TimelineOperationGate()
+        roomProxy.timelineFocusedOnEventEventIDNumberOfEventsClosure = { _, _ in
+            await olderFocusGate.wait()
+            return .failure(.eventNotFound)
+        }
+        let timelineController = makeTimelineController(roomProxy: roomProxy, timelineProxy: liveTimeline)
+        let olderToken = try #require(timelineController.providerMutationToken())
+
+        let olderFocusStarted = deferFulfillment(olderFocusGate.started) { _ in true }
+        let olderFocusTask = Task {
+            await timelineController.focusOnEvent("older", timelineSize: 100, using: olderToken)
+        }
+        try await olderFocusStarted.fulfill()
+
+        let newerToken = try #require(timelineController.providerMutationToken())
+        #expect(timelineController.focusLive(using: newerToken))
+        olderFocusGate.resume()
+
+        guard case .failure(.providerMutationInvalidated) = await olderFocusTask.value else {
+            Issue.record("The older failed focus should be invalidated by the newer mutation.")
+            return
+        }
+    }
+
+    @Test
+    func initialFailedFocusCompletionCannotReconfigureNewerProvider() async throws {
+        let liveTimeline = try makeTimelineProxy(kind: .live)
+        let newerTimeline = try makeTimelineProxy(kind: .pinned)
+        let roomProxy = JoinedRoomProxyMock(.init(name: ""))
+        roomProxy.timeline = liveTimeline
+        let olderFocusGate = TimelineOperationGate()
+        roomProxy.timelineFocusedOnEventEventIDNumberOfEventsClosure = { eventID, _ in
+            if eventID == "older" {
+                await olderFocusGate.wait()
+                return .failure(.eventNotFound)
+            }
+            return .success(newerTimeline)
+        }
+        let timelineController = TimelineController(roomProxy: roomProxy,
+                                                    timelineProxy: liveTimeline,
+                                                    initialFocussedEventID: "older",
+                                                    timelineItemFactory: ProviderLockRoomTimelineItemFactoryStub(),
+                                                    mediaProvider: MediaProviderMock(),
+                                                    appSettings: ServiceLocator.shared.settings)
+        let olderFocusStarted = deferFulfillment(olderFocusGate.started) { _ in true }
+        try await olderFocusStarted.fulfill()
+
+        var configurationCount = 0
+        let duplicateConfiguration = deferFailure(timelineController.callbacks, timeout: .milliseconds(150)) { callback in
+            guard case .isLive = callback else { return false }
+            configurationCount += 1
+            return configurationCount > 1
+        }
+        let newerToken = try #require(timelineController.providerMutationToken())
+        guard case .success = await timelineController.focusOnEvent("newer", timelineSize: 100, using: newerToken) else {
+            Issue.record("The newer focus should be accepted.")
+            return
+        }
+
+        olderFocusGate.resume()
+        try await duplicateConfiguration.fulfill()
+        #expect(timelineController.timelineKind == .pinned)
+    }
+
+    @Test
+    func cancelledProviderBuildCannotPublishOverTheActiveProvider() async throws {
+        let staleProxy = makeTimelineItemProxy(eventID: "stale-event", uniqueID: "provider-local-id")
+        let activeProxy = makeTimelineItemProxy(eventID: "active-event", uniqueID: "provider-local-id")
+        let paginationState = TimelinePaginationState(backward: .idle, forward: .endReached)
+        let staleUpdates = CurrentValueSubject<([TimelineItemProxy], TimelinePaginationState), Never>(([staleProxy], paginationState))
+        let activeUpdates = CurrentValueSubject<([TimelineItemProxy], TimelinePaginationState), Never>(([activeProxy], paginationState))
+        let liveTimeline = try makeTimelineProxy(kind: .live, updates: staleUpdates.eraseToAnyPublisher())
+        let focussedTimeline = try makeTimelineProxy(kind: .detached, updates: activeUpdates.eraseToAnyPublisher())
+        let roomProxy = JoinedRoomProxyMock(.init(name: ""))
+        roomProxy.timeline = liveTimeline
+        roomProxy.timelineFocusedOnEventEventIDNumberOfEventsReturnValue = .success(focussedTimeline)
+        let buildGate = TimelineItemBuildGate(blockedEventID: "stale-event")
+        let timelineController = TimelineController(roomProxy: roomProxy,
+                                                    timelineProxy: liveTimeline,
+                                                    initialFocussedEventID: nil,
+                                                    timelineItemFactory: ProviderBuildRoomTimelineItemFactory(gate: buildGate),
+                                                    mediaProvider: MediaProviderMock(),
+                                                    appSettings: ServiceLocator.shared.settings)
+
+        await buildGate.waitUntilStarted()
+        defer { buildGate.resume() }
+        let activePublished = deferFulfillment(timelineController.callbacks) { callback in
+            guard case .updatedTimelineItems(let items, _) = callback else { return false }
+            return items.first?.id.eventID == "active-event"
+        }
+        let focusToken = try #require(timelineController.providerMutationToken())
+        guard case .success = await timelineController.focusOnEvent("active-event", timelineSize: 100, using: focusToken) else {
+            Issue.record("The active provider focus should be accepted.")
+            return
+        }
+        try await activePublished.fulfill()
+
+        let stalePublished = deferFailure(timelineController.callbacks, timeout: .milliseconds(150)) { callback in
+            guard case .updatedTimelineItems(let items, _) = callback else { return false }
+            return items.first?.id.eventID == "stale-event"
+        }
+        buildGate.resume()
+        try await stalePublished.fulfill()
+
+        #expect(timelineController.timelineItems.first?.id.eventID == "active-event")
+    }
+
+    @Test
+    func providerLocalIdentifierCollisionDoesNotResolveDifferentEvent() {
+        let activeProxy = makeTimelineItemProxy(eventID: "active-event", uniqueID: "provider-local-id")
+        let staleID = TimelineItemIdentifier.event(uniqueID: .init("provider-local-id"), eventOrTransactionID: .eventID("stale-event"))
+
+        #expect([activeProxy].firstEventTimelineItemUsingStableID(staleID) == nil)
+    }
+
+    @Test
+    func selectedLocalEchoReconcilesToRemoteIdentityAndCapabilities() async throws {
+        let uniqueID = TimelineItemIdentifier.UniqueID("local-echo")
+        let localItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .transactionID("transaction")),
+                                             isOutgoing: true)
+        let remoteItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("event")),
+                                              isOutgoing: true)
+        let timelineController = MockTimelineController(timelineItems: [localItem])
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.state.canCurrentUserRedactSelf = true
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: localItem.id, action: .selectMessages))
+
+        timelineController.timelineItems = [remoteItem]
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [remoteItem], isSwitchingTimelines: false))
+        for _ in 0..<100 where viewModel.state.timelineState.itemViewStates.first?.identifier != remoteItem.id {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [.eventID("event")])
+        #expect(viewModel.state.messageSelectionState.isSelected(.eventID("event")))
+        #expect(viewModel.state.messageSelectionState.canRedactSelectedMessages)
+        #expect(viewModel.state.messageSelectionState.canForwardSelectedMessages)
+        guard viewModel.state.messageSelectionState.selectedIDs == [.eventID("event")] else { return }
+
+        let forwarded = forwardingFulfillment(viewModel: viewModel, itemIDs: [remoteItem.id])
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await forwarded.fulfill()
+
+        let redactionController = MockTimelineController(timelineItems: [localItem])
+        let redactionViewModel = makeProviderLockViewModel(timelineController: redactionController)
+        redactionViewModel.state.canCurrentUserRedactSelf = true
+        redactionViewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: localItem.id, action: .selectMessages))
+        redactionController.timelineItems = [remoteItem]
+        redactionController.callbacks.send(.updatedTimelineItems(timelineItems: [remoteItem], isSwitchingTimelines: false))
+        for _ in 0..<100 where redactionViewModel.state.timelineState.itemViewStates.first?.identifier != remoteItem.id {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        redactionViewModel.process(viewAction: .confirmMessageRedaction)
+        for _ in 0..<100 where redactionController.redactedEventOrTransactionIDs.isEmpty {
+            await Task.yield()
+        }
+
+        #expect(redactionController.redactedEventOrTransactionIDs == [.eventID("event")])
+    }
+
+    @Test
+    func threadTimelineDoesNotOfferMessageSelection() throws {
+        let item = makeProviderLockItem(eventID: "thread-message")
+        let actions = try #require(TimelineItemMenuActionProvider(timelineItem: item,
+                                                                  canCurrentUserSendMessage: true,
+                                                                  canCurrentUserRedactSelf: true,
+                                                                  canCurrentUserRedactOthers: true,
+                                                                  canCurrentUserPin: false,
+                                                                  pinnedEventIDs: [],
+                                                                  isDM: false,
+                                                                  isViewSourceEnabled: false,
+                                                                  areThreadsEnabled: true,
+                                                                  timelineKind: .thread(rootEventID: "root"),
+                                                                  emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings))
+                .makeActions())
+
+        #expect(!actions.secondaryActions.contains(.selectMessages))
+    }
+
     private func makeProviderLockViewModel(timelineController: TimelineControllerProtocol) -> TimelineViewModel {
         TimelineViewModel(roomProxy: JoinedRoomProxyMock(.init(name: "")),
                           timelineController: timelineController,
@@ -203,9 +505,13 @@ extension TimelineViewModelTests {
     }
 
     private func makeProviderLockItem(eventID: String) -> TextRoomTimelineItem {
-        TextRoomTimelineItem(id: .event(uniqueID: .init(UUID().uuidString), eventOrTransactionID: .eventID(eventID)),
+        makeProviderLockItem(id: .event(uniqueID: .init(UUID().uuidString), eventOrTransactionID: .eventID(eventID)))
+    }
+
+    private func makeProviderLockItem(id: TimelineItemIdentifier, isOutgoing: Bool = false) -> TextRoomTimelineItem {
+        TextRoomTimelineItem(id: id,
                              timestamp: .mock,
-                             isOutgoing: false,
+                             isOutgoing: isOutgoing,
                              isEditable: false,
                              canBeRepliedTo: true,
                              sender: .init(id: "@alice:server.com", displayName: "alice"),
@@ -213,11 +519,21 @@ extension TimelineViewModelTests {
     }
 
     private func makeTimelineProxy(kind: TimelineKind) throws -> TimelineProxyMock {
+        try makeTimelineProxy(kind: kind, updates: Empty().eraseToAnyPublisher())
+    }
+
+    private func makeTimelineProxy(kind: TimelineKind,
+                                   updates: AnyPublisher<([TimelineItemProxy], TimelinePaginationState), Never>) throws -> TimelineProxyMock {
         let timelineProxy = TimelineProxyMock(.init())
         let timelineItemProvider = try #require(timelineProxy.timelineItemProvider as? TimelineItemProviderMock)
         timelineItemProvider.kind = kind
-        timelineItemProvider.underlyingUpdatePublisher = Empty().eraseToAnyPublisher()
+        timelineItemProvider.underlyingUpdatePublisher = updates
         return timelineProxy
+    }
+
+    private func makeTimelineItemProxy(eventID: String, uniqueID: String) -> TimelineItemProxy {
+        .event(EventTimelineItemProxy(item: .mockMessage(configuration: .init(eventID: eventID)),
+                                      uniqueID: .init(uniqueID)))
     }
 
     private func makeTimelineController(roomProxy: JoinedRoomProxyProtocol,
@@ -241,6 +557,55 @@ private struct ProviderLockRoomTimelineItemFactoryStub: RoomTimelineItemFactoryP
     }
 }
 
+private struct ProviderBuildRoomTimelineItemFactory: RoomTimelineItemFactoryProtocol {
+    let gate: TimelineItemBuildGate
+
+    func buildTimelineItem(for eventItemProxy: EventTimelineItemProxy, isDM: Bool) -> RoomTimelineItemProtocol? {
+        gate.blockIfNeeded(eventID: eventItemProxy.id.eventID)
+        return TextRoomTimelineItem(id: eventItemProxy.id,
+                                    timestamp: .mock,
+                                    isOutgoing: false,
+                                    isEditable: false,
+                                    canBeRepliedTo: true,
+                                    sender: .init(id: "@alice:example.org"),
+                                    content: .init(body: eventItemProxy.id.eventID ?? ""))
+    }
+
+    func buildTimelineItemReply(_ details: InReplyToDetails) -> TimelineItemReply {
+        fatalError("Not used by provider build tests.")
+    }
+}
+
+private final class TimelineItemBuildGate: @unchecked Sendable {
+    private let blockedEventID: String
+    private let started = DispatchSemaphore(value: 0)
+    private let resumed = DispatchSemaphore(value: 0)
+
+    init(blockedEventID: String) {
+        self.blockedEventID = blockedEventID
+    }
+
+    func blockIfNeeded(eventID: String?) {
+        guard eventID == blockedEventID else { return }
+        started.signal()
+        resumed.wait()
+    }
+
+    func waitUntilStarted() async {
+        await Task.detached { [self] in
+            waitForStart()
+        }.value
+    }
+
+    func resume() {
+        resumed.signal()
+    }
+
+    private func waitForStart() {
+        started.wait()
+    }
+}
+
 @MainActor
 private final class TimelineOperationGate {
     let started = PassthroughSubject<Void, Never>()
@@ -257,6 +622,25 @@ private final class TimelineOperationGate {
         let continuation = continuation
         self.continuation = nil
         continuation?.resume()
+    }
+}
+
+@MainActor
+private final class ProviderForwardingContentGate {
+    let requests = PassthroughSubject<TimelineItemIdentifier, Never>()
+    private var continuation: CheckedContinuation<RoomMessageEventContentWithoutRelation?, Never>?
+
+    func content(for itemID: TimelineItemIdentifier) async -> RoomMessageEventContentWithoutRelation? {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            requests.send(itemID)
+        }
+    }
+
+    func resume() {
+        let continuation = continuation
+        self.continuation = nil
+        continuation?.resume(returning: .init(noHandle: .init()))
     }
 }
 

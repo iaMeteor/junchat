@@ -41,6 +41,11 @@ struct TimelineProviderMutationToken: Equatable {
     let generation: UInt
 }
 
+struct TimelineProviderLease: Equatable {
+    let mutationGeneration: UInt
+    let providerGeneration: UInt
+}
+
 /// This protocol is a high level abstraction on top of the ``TimelineProxyProtocol``
 /// and its ``TimelineItemProviderProtocol`` that offers an UI layer oriented interface for dealing
 /// with Room timelines.
@@ -60,7 +65,10 @@ protocol TimelineControllerProtocol {
     var callbacks: PassthroughSubject<TimelineControllerCallback, Never> { get }
 
     func providerMutationToken() -> TimelineProviderMutationToken?
+    func isProviderMutationTokenValid(_ token: TimelineProviderMutationToken) -> Bool
     func setProviderMutationLocked(_ isLocked: Bool)
+    func acquireProviderLease() -> TimelineProviderLease?
+    func releaseProviderLease(_ lease: TimelineProviderLease)
     
     func processItemAppearance(_ itemID: TimelineItemIdentifier) async
     
@@ -98,6 +106,8 @@ protocol TimelineControllerProtocol {
     func unpin(eventID: String) async
     
     func messageEventContent(for itemID: TimelineItemIdentifier) async -> RoomMessageEventContentWithoutRelation?
+    func messageEventContent(for itemID: TimelineItemIdentifier,
+                             using providerLease: TimelineProviderLease) async -> RoomMessageEventContentWithoutRelation?
     
     func debugInfo(for itemID: TimelineItemIdentifier) -> TimelineItemDebugInfo
     

@@ -39,7 +39,9 @@ class MockTimelineController: TimelineControllerProtocol {
     var timelineItemsTimestamp: [TimelineItemIdentifier: Date] = [:]
 
     private var providerMutationGeneration: UInt = 0
+    private var activeProviderGeneration: UInt = 0
     private var isProviderMutationLocked = false
+    private var activeProviderLease: TimelineProviderLease?
 
     private var client: UITestsSignalling.Client?
 
@@ -77,15 +79,37 @@ class MockTimelineController: TimelineControllerProtocol {
 
     func providerMutationToken() -> TimelineProviderMutationToken? {
         guard !isProviderMutationLocked else { return nil }
+        providerMutationGeneration &+= 1
         return .init(generation: providerMutationGeneration)
     }
 
+    func isProviderMutationTokenValid(_ token: TimelineProviderMutationToken) -> Bool {
+        canMutateProvider(using: token)
+    }
+
     func setProviderMutationLocked(_ isLocked: Bool) {
+        guard activeProviderLease == nil else { return }
         guard isProviderMutationLocked != isLocked else { return }
         isProviderMutationLocked = isLocked
         if isLocked {
             providerMutationGeneration &+= 1
         }
+    }
+
+    func acquireProviderLease() -> TimelineProviderLease? {
+        guard !isProviderMutationLocked else { return nil }
+        providerMutationGeneration &+= 1
+        isProviderMutationLocked = true
+        let lease = TimelineProviderLease(mutationGeneration: providerMutationGeneration,
+                                          providerGeneration: activeProviderGeneration)
+        activeProviderLease = lease
+        return lease
+    }
+
+    func releaseProviderLease(_ lease: TimelineProviderLease) {
+        guard activeProviderLease == lease else { return }
+        activeProviderLease = nil
+        isProviderMutationLocked = false
     }
 
     private(set) var focusOnEventCallCount = 0
@@ -140,6 +164,10 @@ class MockTimelineController: TimelineControllerProtocol {
         !isProviderMutationLocked && token.generation == providerMutationGeneration
     }
 
+    private func isProviderLeaseValid(_ lease: TimelineProviderLease) -> Bool {
+        isProviderMutationLocked && activeProviderLease == lease && lease.providerGeneration == activeProviderGeneration
+    }
+
     func toggleReaction(_ reaction: String, to eventID: TimelineItemIdentifier.EventOrTransactionID) async {
         if let timelineProxy {
             _ = await timelineProxy.toggleReaction(reaction, to: eventID)
@@ -181,6 +209,14 @@ class MockTimelineController: TimelineControllerProtocol {
         }
 
         return .init(noHandle: .init())
+    }
+
+    func messageEventContent(for itemID: TimelineItemIdentifier,
+                             using providerLease: TimelineProviderLease) async -> RoomMessageEventContentWithoutRelation? {
+        guard isProviderLeaseValid(providerLease) else { return nil }
+        let content = await messageEventContent(for: itemID)
+        guard isProviderLeaseValid(providerLease) else { return nil }
+        return content
     }
 
     func debugInfo(for itemID: TimelineItemIdentifier) -> TimelineItemDebugInfo {

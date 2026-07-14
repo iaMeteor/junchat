@@ -55,6 +55,14 @@ struct TimelineMessageSelectionState: Equatable {
         redactionIDs.remove(id)
         forwardingIDs.remove(id)
     }
+
+    mutating func replace(_ id: TimelineItemIdentifier.EventOrTransactionID,
+                          with capabilities: TimelineMessageSelectionCapabilities) {
+        guard selectedIDs.contains(id) else { return }
+
+        remove(id)
+        insert(capabilities)
+    }
 }
 
 struct TimelineMessageSelectionCapabilities: Equatable {

@@ -55,6 +55,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private var sendMessageTasks = [UUID: Task<Void, Never>]()
     private var prepareMessageForwardingTask: Task<Void, Never>?
     private var messageForwardingPreparationGeneration = 0
+    private var messageSelectionProviderLease: TimelineProviderLease?
 
     init(roomProxy: JoinedRoomProxyProtocol,
          focussedEventID: String? = nil,
@@ -166,8 +167,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         for task in sendMessageTasks.values {
             task.cancel()
         }
-        if state.messageSelectionState.isActive {
-            timelineController.setProviderMutationLocked(false)
+        if let messageSelectionProviderLease {
+            timelineController.releaseProviderLease(messageSelectionProviderLease)
         }
     }
 
@@ -331,9 +332,12 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     func makeForwardingItem(for itemID: TimelineItemIdentifier) async -> MessageForwardingItem? {
-        await Self.makeForwardingItem(for: itemID,
-                                      roomID: roomProxy.id,
-                                      timelineController: timelineController)
+        guard let providerLease = timelineController.acquireProviderLease() else { return nil }
+        defer { timelineController.releaseProviderLease(providerLease) }
+        return await Self.makeForwardingItem(for: itemID,
+                                             roomID: roomProxy.id,
+                                             timelineController: timelineController,
+                                             providerLease: providerLease)
     }
 
     // MARK: - Private
@@ -501,6 +505,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                     if prepareMessageForwardingTask != nil {
                         cancelMessageForwardingPreparation()
                     }
+                    reconcileMessageSelection(with: updatedItems)
                     buildTimelineViews(timelineItems: updatedItems, isSwitchingTimelines: isSwitchingTimelines)
 
                     if !updatedItems.isEmpty {
@@ -716,7 +721,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private func scrollToBottom(using providerMutationToken: TimelineProviderMutationToken) {
         if state.timelineState.isLive {
-            guard timelineController.providerMutationToken() == providerMutationToken else { return }
+            guard timelineController.isProviderMutationTokenValid(providerMutationToken) else { return }
             state.timelineState.scrollToBottomPublisher.send(())
         } else {
             focusLive(using: providerMutationToken)
@@ -752,11 +757,15 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private func setMessageSelectionState(_ selectionState: TimelineMessageSelectionState) {
         let wasActive = state.messageSelectionState.isActive
         if !wasActive, selectionState.isActive {
-            timelineController.setProviderMutationLocked(true)
+            guard let providerLease = timelineController.acquireProviderLease() else { return }
+            messageSelectionProviderLease = providerLease
         }
         state.messageSelectionState = selectionState
         if wasActive, !selectionState.isActive {
-            timelineController.setProviderMutationLocked(false)
+            if let messageSelectionProviderLease {
+                timelineController.releaseProviderLease(messageSelectionProviderLease)
+                self.messageSelectionProviderLease = nil
+            }
         }
     }
 
@@ -784,6 +793,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             return
         }
         let selectedIDs = selectionState.selectedIDs
+        guard let providerLease = messageSelectionProviderLease else { return }
         let generation = messageForwardingPreparationGeneration
         let roomID = roomProxy.id
         let timelineController = timelineController
@@ -791,7 +801,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         prepareMessageForwardingTask = Task { [weak self] in
             let forwardingItems = await Self.selectedForwardingItems(selectedIDs: selectedIDs,
                                                                      roomID: roomID,
-                                                                     timelineController: timelineController)
+                                                                     timelineController: timelineController,
+                                                                     providerLease: providerLease)
             guard !Task.isCancelled,
                   let self,
                   messageForwardingPreparationGeneration == generation else {
@@ -820,7 +831,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private static func selectedForwardingItems(selectedIDs: Set<TimelineItemIdentifier.EventOrTransactionID>,
                                                 roomID: String,
-                                                timelineController: TimelineControllerProtocol) async -> [MessageForwardingItem]? {
+                                                timelineController: TimelineControllerProtocol,
+                                                providerLease: TimelineProviderLease) async -> [MessageForwardingItem]? {
         var forwardingItems = [MessageForwardingItem]()
         var remainingIDs = selectedIDs
 
@@ -836,7 +848,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             guard eventTimelineItem.isForwardable,
                   let forwardingItem = await makeForwardingItem(for: eventTimelineItem.id,
                                                                 roomID: roomID,
-                                                                timelineController: timelineController),
+                                                                timelineController: timelineController,
+                                                                providerLease: providerLease),
                   !Task.isCancelled else {
                 return nil
             }
@@ -858,8 +871,9 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private static func makeForwardingItem(for itemID: TimelineItemIdentifier,
                                            roomID: String,
-                                           timelineController: TimelineControllerProtocol) async -> MessageForwardingItem? {
-        guard let content = await timelineController.messageEventContent(for: itemID) else { return nil }
+                                           timelineController: TimelineControllerProtocol,
+                                           providerLease: TimelineProviderLease) async -> MessageForwardingItem? {
+        guard let content = await timelineController.messageEventContent(for: itemID, using: providerLease) else { return nil }
         return .init(id: itemID, roomID: roomID, content: content)
     }
 
@@ -872,6 +886,27 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         return TimelineMessageSelectionEligibility.capabilities(for: eventTimelineItem,
                                                                 canCurrentUserRedactSelf: state.canCurrentUserRedactSelf,
                                                                 canCurrentUserRedactOthers: state.canCurrentUserRedactOthers)
+    }
+
+    private func reconcileMessageSelection(with timelineItems: [RoomTimelineItemProtocol]) {
+        guard state.messageSelectionState.isActive else { return }
+
+        var selectionState = state.messageSelectionState
+        for timelineItem in timelineItems {
+            guard let previousItem = state.timelineState.itemsDictionary[timelineItem.id.uniqueID],
+                  let previousID = previousItem.identifier.eventOrTransactionID,
+                  selectionState.isSelected(previousID),
+                  let eventTimelineItem = timelineItem as? EventBasedTimelineItemProtocol,
+                  let capabilities = TimelineMessageSelectionEligibility.capabilities(for: eventTimelineItem,
+                                                                                      canCurrentUserRedactSelf: state.canCurrentUserRedactSelf,
+                                                                                      canCurrentUserRedactOthers: state.canCurrentUserRedactOthers),
+                  previousID != capabilities.id else {
+                continue
+            }
+
+            selectionState.replace(previousID, with: capabilities)
+        }
+        state.messageSelectionState = selectionState
     }
 
     private func sendReadReceiptIfNeeded(for lastVisibleItemID: TimelineItemIdentifier) async {

@@ -24,6 +24,7 @@ struct TimelineMediaPreviewViewModelTests {
     var mediaProvider: MediaProviderMock!
     var photoLibraryManager: PhotoLibraryManagerMock!
     var timelineController: MockTimelineController!
+    var timelineViewModel: TimelineViewModel!
     
     @Test
     mutating func loadingItem() async throws {
@@ -189,6 +190,33 @@ struct TimelineMediaPreviewViewModelTests {
         try await deferred.fulfill()
         #expect(timelineController.redactCalled)
     }
+
+    @Test
+    mutating func forwardingHoldsTheSourceProviderUntilPreparationCompletes() async throws {
+        setupViewModel()
+        guard case let .media(mediaItem) = context.viewState.currentItem else {
+            Issue.record("There should be a current item.")
+            return
+        }
+        let contentGate = MediaPreviewForwardingContentGate()
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == mediaItem.timelineItem.id }
+        let forwarded = deferFulfillment(viewModel.actions) { action in
+            guard case .displayMessageForwarding(let forwardingBatch) = action else { return false }
+            return forwardingBatch.items.map(\.id) == [mediaItem.timelineItem.id]
+        }
+
+        context.send(viewAction: .menuAction(.forward(itemID: mediaItem.timelineItem.id), item: mediaItem))
+        try await contentRequested.fulfill()
+        await timelineViewModel.focusOnEvent(eventID: "newer-focus")
+        let focusOnEventCallCount = timelineController.focusOnEventCallCount
+        contentGate.resume()
+        try await forwarded.fulfill()
+
+        #expect(focusOnEventCallCount == 0)
+    }
     
     @Test
     mutating func saveImage() async throws {
@@ -299,9 +327,10 @@ struct TimelineMediaPreviewViewModelTests {
         mediaProvider = MediaProviderMock(configuration: .init())
         photoLibraryManager = PhotoLibraryManagerMock(.init(authorizationDenied: photoLibraryAuthorizationDenied))
         
+        timelineViewModel = TimelineViewModel.mock(timelineKind: .media(.mediaFilesScreen),
+                                                   timelineController: timelineController)
         viewModel = TimelineMediaPreviewViewModel(initialItem: initialItems[initialItemIndex],
-                                                  timelineViewModel: TimelineViewModel.mock(timelineKind: .media(.mediaFilesScreen),
-                                                                                            timelineController: timelineController),
+                                                  timelineViewModel: timelineViewModel,
                                                   mediaProvider: mediaProvider,
                                                   photoLibraryManager: photoLibraryManager,
                                                   userIndicatorController: UserIndicatorControllerMock(),
@@ -343,5 +372,24 @@ struct TimelineMediaPreviewViewModelTests {
                                                 thumbnailSource: nil,
                                                 contentType: .pdf))
         ]
+    }
+}
+
+@MainActor
+private final class MediaPreviewForwardingContentGate {
+    let requests = PassthroughSubject<TimelineItemIdentifier, Never>()
+    private var continuation: CheckedContinuation<RoomMessageEventContentWithoutRelation?, Never>?
+
+    func content(for itemID: TimelineItemIdentifier) async -> RoomMessageEventContentWithoutRelation? {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            requests.send(itemID)
+        }
+    }
+
+    func resume() {
+        let continuation = continuation
+        self.continuation = nil
+        continuation?.resume(returning: .init(noHandle: .init()))
     }
 }
