@@ -26,6 +26,11 @@ protocol MessageForwardingLedgerStoreProtocol {
                item: MessageForwardingItem) -> MessageForwardingLedgerState?
 
     @discardableResult
+    func reserveAdmissions(accountID: String,
+                           destinationRoomID: String,
+                           items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult
+
+    @discardableResult
     func setState(_ state: MessageForwardingLedgerState,
                   accountID: String,
                   destinationRoomID: String,
@@ -57,8 +62,46 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
                destinationRoomID: String,
                item: MessageForwardingItem) -> MessageForwardingLedgerState? {
         Self.mutationLock.withLock {
-            let ledger = storage[storageKey(accountID: accountID)]
-            return ledger?.destinations[fingerprint([destinationRoomID])]?[itemFingerprint(item)]
+            switch loadLedger(forKey: storageKey(accountID: accountID)) {
+            case .missing:
+                return nil
+            case .loaded(let ledger):
+                return ledger.destinations[fingerprint([destinationRoomID])]?[itemFingerprint(item)]
+            case .corrupt:
+                return .unknown
+            }
+        }
+    }
+
+    func reserveAdmissions(accountID: String,
+                           destinationRoomID: String,
+                           items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult {
+        guard !items.isEmpty else { return .stored }
+
+        return Self.mutationLock.withLock {
+            let key = storageKey(accountID: accountID)
+            let destinationKey = fingerprint([destinationRoomID])
+            var ledger: Ledger
+            switch loadLedger(forKey: key) {
+            case .missing:
+                ledger = Ledger()
+            case .loaded(let storedLedger):
+                ledger = storedLedger
+            case .corrupt:
+                return .persistenceFailed
+            }
+
+            let itemKeys = Set(items.map(itemFingerprint))
+            let existingItemKeys = Set(ledger.destinations[destinationKey]?.keys.map { $0 } ?? [])
+            let newEntryCount = itemKeys.subtracting(existingItemKeys).count
+            guard ledger.entryCount <= maximumEntryCount - newEntryCount else {
+                return .capacityExceeded
+            }
+
+            for itemKey in itemKeys {
+                ledger.destinations[destinationKey, default: [:]][itemKey] = .admitting
+            }
+            return persist(ledger, forKey: key) ? .stored : .persistenceFailed
         }
     }
 
@@ -70,7 +113,15 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
             let key = storageKey(accountID: accountID)
             let destinationKey = fingerprint([destinationRoomID])
             let itemKey = itemFingerprint(item)
-            var ledger = storage[key] ?? Ledger()
+            var ledger: Ledger
+            switch loadLedger(forKey: key) {
+            case .missing:
+                ledger = Ledger()
+            case .loaded(let storedLedger):
+                ledger = storedLedger
+            case .corrupt:
+                return .persistenceFailed
+            }
 
             if ledger.destinations[destinationKey]?[itemKey] == nil,
                ledger.entryCount >= maximumEntryCount {
@@ -90,7 +141,16 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
         return Self.mutationLock.withLock {
             let key = storageKey(accountID: accountID)
             let destinationKey = fingerprint([destinationRoomID])
-            guard var ledger = storage[key], var destination = ledger.destinations[destinationKey] else {
+            var ledger: Ledger
+            switch loadLedger(forKey: key) {
+            case .missing:
+                return true
+            case .loaded(let storedLedger):
+                ledger = storedLedger
+            case .corrupt:
+                return false
+            }
+            guard var destination = ledger.destinations[destinationKey] else {
                 return true
             }
 
@@ -111,6 +171,13 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
     private func persist(_ ledger: Ledger?, forKey key: String) -> Bool {
         storage[key] = ledger
         return userDefaults.synchronize() && storage[key] == ledger
+    }
+
+    private func loadLedger(forKey key: String) -> LedgerLoadResult {
+        if let ledger = storage[key] {
+            return .loaded(ledger)
+        }
+        return userDefaults.object(forKey: key) == nil ? .missing : .corrupt
     }
 
     private func storageKey(accountID: String) -> String {
@@ -139,6 +206,12 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
         }
         return SHA512.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+}
+
+private enum LedgerLoadResult {
+    case missing
+    case loaded(Ledger)
+    case corrupt
 }
 
 private struct Ledger: Codable, Equatable {

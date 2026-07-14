@@ -178,6 +178,40 @@ struct MessageForwardingLedgerStoreTests {
                                item: secondItem) == .stored)
     }
 
+    @Test
+    func corruptLedgerFailsClosedWithoutReplacingUncertainAdmissions() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let accountID = "@alice:example.org"
+        let destinationRoomID = "!destination:example.org"
+        let admittedItem = makeItem(eventID: "$admitted")
+        let newItem = makeItem(eventID: "$new")
+        var store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+        #expect(store.setState(.admitted,
+                               accountID: accountID,
+                               destinationRoomID: destinationRoomID,
+                               item: admittedItem) == .stored)
+        let domain = try #require(testDefaults.userDefaults.persistentDomain(forName: testDefaults.suiteName))
+        let ledgerKey = try #require(domain.keys.first)
+        let corruptLedger = Data("not-a-forwarding-ledger".utf8)
+        testDefaults.userDefaults.set(corruptLedger, forKey: ledgerKey)
+        #expect(testDefaults.userDefaults.synchronize())
+
+        store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+
+        #expect(store.state(accountID: accountID,
+                            destinationRoomID: destinationRoomID,
+                            item: admittedItem) == .unknown)
+        #expect(!store.removeStates(accountID: accountID,
+                                    destinationRoomID: destinationRoomID,
+                                    items: [admittedItem]))
+        #expect(store.setState(.admitting,
+                               accountID: accountID,
+                               destinationRoomID: destinationRoomID,
+                               item: newItem) == .persistenceFailed)
+        #expect(testDefaults.userDefaults.data(forKey: ledgerKey) == corruptLedger)
+    }
+
     private func makeItem(eventID: String, sourceRoomID: String = "!source:example.org") -> MessageForwardingItem {
         MessageForwardingItem(id: .event(uniqueID: .init(eventID), eventOrTransactionID: .eventID(eventID)),
                               roomID: sourceRoomID,

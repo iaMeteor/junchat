@@ -523,6 +523,24 @@ struct MessageForwardingScreenViewModelTests {
     }
 
     @Test
+    func batchCapacityIsReservedBeforeAnyItemIsQueued() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let viewModel = makeViewModel(forwardingBatch: makeForwardingBatch(count: 2),
+                                      targetTimeline: targetTimeline,
+                                      ledgerStore: PartialCapacityMessageForwardingLedgerStore())
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+        let refused = deferFulfillment(context.$viewState) { state in
+            state.forwardingProgress?.isQueueing == false && (state.forwardingProgress?.failedCount ?? 0) > 0
+        }
+
+        context.send(viewAction: .send)
+        try await refused.fulfill()
+
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 0)
+    }
+
+    @Test
     func reconstructedAdmissionRequiresExplicitResolutionAndIsNotResent() async throws {
         let ledgerStore = InMemoryMessageForwardingLedgerStore()
         #expect(ledgerStore.setState(.admitted,
@@ -776,6 +794,15 @@ private final class InMemoryMessageForwardingLedgerStore: MessageForwardingLedge
         states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)]
     }
 
+    func reserveAdmissions(accountID: String,
+                           destinationRoomID: String,
+                           items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult {
+        for item in items {
+            states[Key(accountID: accountID, destinationRoomID: destinationRoomID, item: item)] = .admitting
+        }
+        return .stored
+    }
+
     func setState(_ state: MessageForwardingLedgerState,
                   accountID: String,
                   destinationRoomID: String,
@@ -801,11 +828,50 @@ private final class CapacityExceededMessageForwardingLedgerStore: MessageForward
         nil
     }
 
+    func reserveAdmissions(accountID: String,
+                           destinationRoomID: String,
+                           items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult {
+        .capacityExceeded
+    }
+
     func setState(_ state: MessageForwardingLedgerState,
                   accountID: String,
                   destinationRoomID: String,
                   item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
         .capacityExceeded
+    }
+
+    func removeStates(accountID: String,
+                      destinationRoomID: String,
+                      items: [MessageForwardingItem]) -> Bool {
+        true
+    }
+}
+
+private final class PartialCapacityMessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
+    private var admissionCount = 0
+
+    func state(accountID: String,
+               destinationRoomID: String,
+               item: MessageForwardingItem) -> MessageForwardingLedgerState? {
+        nil
+    }
+
+    func reserveAdmissions(accountID: String,
+                           destinationRoomID: String,
+                           items: [MessageForwardingItem]) -> MessageForwardingLedgerMutationResult {
+        .capacityExceeded
+    }
+
+    func setState(_ state: MessageForwardingLedgerState,
+                  accountID: String,
+                  destinationRoomID: String,
+                  item: MessageForwardingItem) -> MessageForwardingLedgerMutationResult {
+        guard state != .admitting || admissionCount == 0 else { return .capacityExceeded }
+        if state == .admitting {
+            admissionCount += 1
+        }
+        return .stored
     }
 
     func removeStates(accountID: String,

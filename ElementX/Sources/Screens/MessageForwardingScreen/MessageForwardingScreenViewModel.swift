@@ -201,27 +201,30 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             return finishForwardingAttempt(roomID: roomID)
         }
 
-        for index in forwardingOperations.indices where forwardingOperations[index].status.shouldQueue {
+        let reservableIndices = forwardingOperations.indices.filter { forwardingOperations[$0].status.shouldQueue }
+        let reservableItems = reservableIndices.map { forwardingOperations[$0].item }
+        switch ledgerStore.reserveAdmissions(accountID: clientProxy.userID,
+                                             destinationRoomID: roomID,
+                                             items: reservableItems) {
+        case .stored:
+            for index in reservableIndices {
+                forwardingOperations[index].status = .reserved
+            }
+        case .capacityExceeded:
+            markUnqueuedOperationsAsFailed()
+            MXLog.error("Message forwarding queue admission capacity was exceeded.")
+            updateProgress(isQueueing: false, isCancelling: false)
+            return .capacityExceeded
+        case .persistenceFailed:
+            markUnqueuedOperationsAsFailed()
+            MXLog.error("Failed reserving message forwarding queue admissions.")
+            updateProgress(isQueueing: false, isCancelling: false)
+            return .queueingFailed
+        }
+
+        for index in forwardingOperations.indices where forwardingOperations[index].status.isReserved {
             if isCancellationRequested {
                 return await cancelQueuedOperations()
-            }
-
-            switch ledgerStore.setState(.admitting,
-                                        accountID: clientProxy.userID,
-                                        destinationRoomID: roomID,
-                                        item: forwardingOperations[index].item) {
-            case .stored:
-                break
-            case .capacityExceeded:
-                markUnqueuedOperationsAsFailed()
-                MXLog.error("Message forwarding queue admission capacity was exceeded.")
-                updateProgress(isQueueing: false, isCancelling: false)
-                return .capacityExceeded
-            case .persistenceFailed:
-                forwardingOperations[index].status = .queueingFailed
-                MXLog.error("Failed persisting message forwarding queue admission.")
-                updateProgress(isQueueing: true, isCancelling: false)
-                continue
             }
 
             forwardingOperations[index].status = .queueing
@@ -364,6 +367,23 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
     private func cancelQueuedOperations() async -> MessageForwardingOutcome {
         var unretractableCount = 0
 
+        let reservedIndices = forwardingOperations.indices.filter { forwardingOperations[$0].status.isReserved }
+        if !reservedIndices.isEmpty, let roomID = state.selectedRoomID {
+            let reservedItems = reservedIndices.map { forwardingOperations[$0].item }
+            if ledgerStore.removeStates(accountID: clientProxy.userID,
+                                        destinationRoomID: roomID,
+                                        items: reservedItems) {
+                for index in reservedIndices {
+                    forwardingOperations[index].status = .cancelled
+                }
+            } else {
+                for index in reservedIndices {
+                    forwardingOperations[index].status = .queueingFailed
+                }
+                MXLog.error("Failed clearing reserved message forwarding admissions.")
+            }
+        }
+
         for index in forwardingOperations.indices {
             guard case .queued(let sendHandle) = forwardingOperations[index].status else { continue }
 
@@ -451,6 +471,7 @@ private struct MessageForwardingOperation {
 
 private enum MessageForwardingOperationStatus {
     case pending
+    case reserved
     case queueing
     case queued(SendHandle)
     case acceptedByQueue
@@ -464,6 +485,14 @@ private enum MessageForwardingOperationStatus {
         case .pending, .queueingFailed:
             true
         default:
+            false
+        }
+    }
+
+    var isReserved: Bool {
+        if case .reserved = self {
+            true
+        } else {
             false
         }
     }
