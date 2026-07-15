@@ -237,6 +237,43 @@ struct TimelineMediaPreviewViewModelTests {
                                      sender: item.sender)
         }
     }
+
+    @Test
+    mutating func newerForwardingRequestWaitsForCancelledExtractionToReleaseItsLease() async throws {
+        setupViewModel()
+        guard case let .media(mediaItem) = context.viewState.currentItem else {
+            Issue.record("There should be a current item.")
+            return
+        }
+        let contentGate = MediaPreviewForwardingContentGate()
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        var forwardingActionCount = 0
+        let cancellable = viewModel.actions.sink { action in
+            guard case .displayMessageForwarding = action else { return }
+            forwardingActionCount += 1
+        }
+
+        let firstContentRequested = deferFulfillment(contentGate.requests) { $0 == mediaItem.timelineItem.id }
+        context.send(viewAction: .menuAction(.forward(itemID: mediaItem.timelineItem.id), item: mediaItem))
+        try await firstContentRequested.fulfill()
+
+        let secondContentRequested = deferFulfillment(contentGate.requests, timeout: .milliseconds(250)) { $0 == mediaItem.timelineItem.id }
+        let forwarded = deferFulfillment(viewModel.actions) { action in
+            guard case .displayMessageForwarding(let forwardingBatch) = action else { return false }
+            return forwardingBatch.items.map(\.id) == [mediaItem.timelineItem.id]
+        }
+        context.send(viewAction: .menuAction(.forward(itemID: mediaItem.timelineItem.id), item: mediaItem))
+        contentGate.resume()
+        try await secondContentRequested.fulfill()
+
+        contentGate.resume()
+        try await forwarded.fulfill()
+
+        #expect(forwardingActionCount == 1)
+        withExtendedLifetime(cancellable) { }
+    }
     
     @Test
     mutating func saveImage() async throws {

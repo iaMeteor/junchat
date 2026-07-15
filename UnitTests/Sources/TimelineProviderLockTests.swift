@@ -14,6 +14,43 @@ import Testing
 @MainActor
 extension TimelineViewModelTests {
     @Test
+    func queuedSameIDEditAfterExtractionCannotForwardStaleMultiSelection() async throws {
+        let item = makeProviderLockItem(eventID: "queued-edit")
+        let editedItem = makeProviderLockItem(id: item.id, body: "Edited")
+        let contentGate = ProviderForwardingContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            let content = await contentGate.content(for: itemID)
+            DispatchQueue.main.async {
+                timelineController.timelineItems = [editedItem]
+                timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [editedItem],
+                                                                        isSwitchingTimelines: false,
+                                                                        providerGeneration: timelineController.timelineItemsProviderGeneration))
+            }
+            return content
+        }
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .selectMessages))
+
+        let contentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        let editedItemPublished = deferFulfillment(viewModel.context.$viewState) { state in
+            state.timelineState.itemViewStates.first?.type == RoomTimelineItemType(item: editedItem)
+        }
+        let noForward = deferFailure(viewModel.actions, timeout: .milliseconds(150)) { action in
+            guard case .displayMessageForwarding = action else { return false }
+            return true
+        }
+        viewModel.process(viewAction: .forwardMessageSelection)
+        try await contentRequested.fulfill()
+
+        contentGate.resume()
+
+        try await editedItemPublished.fulfill()
+        try await noForward.fulfill()
+        #expect(viewModel.state.messageSelectionState.selectedIDs == [item.id.eventOrTransactionID])
+    }
+
+    @Test
     func forwardPaginationResumingDuringPreparationKeepsTheSelectedProvider() async throws {
         let items = [
             makeProviderLockItem(eventID: "pagination-race-1"),
@@ -212,6 +249,39 @@ extension TimelineViewModelTests {
                                                     sender: item.sender)
 
         try await assertDirectContextMenuForwardingIsInvalidated(originalItem: item, replacementItem: redactedItem)
+    }
+
+    @Test
+    func newerDirectForwardingWaitsForCancelledExtractionToReleaseItsLease() async throws {
+        let item = makeProviderLockItem(eventID: "direct-forward-replacement")
+        let contentGate = ProviderForwardingContentGate()
+        let timelineController = MockTimelineController(timelineItems: [item])
+        timelineController.messageEventContentClosure = { itemID in
+            await contentGate.content(for: itemID)
+        }
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        var forwardingActionCount = 0
+        let cancellable = viewModel.actions.sink { action in
+            guard case .displayMessageForwarding = action else { return }
+            forwardingActionCount += 1
+        }
+
+        let firstContentRequested = deferFulfillment(contentGate.requests) { $0 == item.id }
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .forward(itemID: item.id)))
+        try await firstContentRequested.fulfill()
+
+        let secondContentRequested = deferFulfillment(contentGate.requests, timeout: .milliseconds(250)) { $0 == item.id }
+        let forwarded = forwardingFulfillment(viewModel: viewModel, itemIDs: [item.id])
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .forward(itemID: item.id)))
+        await Task.yield()
+        contentGate.resume()
+        try await secondContentRequested.fulfill()
+
+        contentGate.resume()
+        try await forwarded.fulfill()
+
+        #expect(forwardingActionCount == 1)
+        withExtendedLifetime(cancellable) { }
     }
 
     @Test

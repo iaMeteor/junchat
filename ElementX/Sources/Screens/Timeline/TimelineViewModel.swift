@@ -16,6 +16,11 @@ typealias TimelineViewModelType = StateStoreViewModel<TimelineViewState, Timelin
 
 // swiftlint:disable:next type_body_length
 class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
+    private struct ForwardingItemPreparationWaiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+
     private enum Constants {
         static let paginationEventLimit: UInt16 = 20
         static let detachedTimelineSize: UInt16 = 100
@@ -58,6 +63,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private var messageForwardingPreparationGeneration = 0
     private var directMessageForwardingPreparationGeneration = 0
     private var messageSelectionProviderLease: TimelineProviderLease?
+    private var forwardingItemPreparationOwner: UUID?
+    private var forwardingItemPreparationWaiters = [ForwardingItemPreparationWaiter]()
     private var renderedProviderGeneration: UInt
 
     init(roomProxy: JoinedRoomProxyProtocol,
@@ -339,9 +346,16 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     func makeForwardingItem(for itemID: TimelineItemIdentifier) async -> MessageForwardingItem? {
-        guard let sourceItem = forwardableTimelineItem(withExactIdentifier: itemID) else { return nil }
-        let sourceItemType = RoomTimelineItemType(item: sourceItem)
         let preparationGeneration = directMessageForwardingPreparationGeneration
+        let preparationID = UUID()
+        guard await acquireForwardingItemPreparationSlot(id: preparationID) else { return nil }
+        defer { releaseForwardingItemPreparationSlot(id: preparationID) }
+        guard !Task.isCancelled,
+              preparationGeneration == directMessageForwardingPreparationGeneration,
+              let sourceItem = forwardableTimelineItem(withExactIdentifier: itemID) else {
+            return nil
+        }
+        let sourceItemType = RoomTimelineItemType(item: sourceItem)
         guard let providerLease = timelineController.acquireProviderLease() else { return nil }
         defer { timelineController.releaseProviderLease(providerLease) }
         guard providerLease.providerGeneration == renderedProviderGeneration,
@@ -358,6 +372,46 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             return nil
         }
         return forwardingItem
+    }
+
+    private func acquireForwardingItemPreparationSlot(id: UUID) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        guard forwardingItemPreparationOwner != nil else {
+            forwardingItemPreparationOwner = id
+            return true
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                forwardingItemPreparationWaiters.append(.init(id: id, continuation: continuation))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelForwardingItemPreparationWaiter(id: id)
+            }
+        }
+    }
+
+    private func releaseForwardingItemPreparationSlot(id: UUID) {
+        guard forwardingItemPreparationOwner == id else { return }
+        guard !forwardingItemPreparationWaiters.isEmpty else {
+            forwardingItemPreparationOwner = nil
+            return
+        }
+
+        let waiter = forwardingItemPreparationWaiters.removeFirst()
+        forwardingItemPreparationOwner = waiter.id
+        waiter.continuation.resume(returning: true)
+    }
+
+    private func cancelForwardingItemPreparationWaiter(id: UUID) {
+        guard let index = forwardingItemPreparationWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = forwardingItemPreparationWaiters.remove(at: index)
+        waiter.continuation.resume(returning: false)
     }
 
     // MARK: - Private
@@ -864,6 +918,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                                                 timelineController: TimelineControllerProtocol,
                                                 providerLease: TimelineProviderLease) async -> [MessageForwardingItem]? {
         var forwardingItems = [MessageForwardingItem]()
+        var sourceItemTypes = [TimelineItemIdentifier.EventOrTransactionID: RoomTimelineItemType]()
         var remainingIDs = selectedIDs
 
         for timelineItem in timelineController.timelineItems {
@@ -875,28 +930,57 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                 continue
             }
 
-            guard eventTimelineItem.isForwardable,
-                  let forwardingItem = await makeForwardingItem(for: eventTimelineItem.id,
+            guard eventTimelineItem.isForwardable else { return nil }
+            let sourceItemType = RoomTimelineItemType(item: eventTimelineItem)
+            guard let forwardingItem = await makeForwardingItem(for: eventTimelineItem.id,
                                                                 roomID: roomID,
                                                                 timelineController: timelineController,
                                                                 providerLease: providerLease),
-                  !Task.isCancelled else {
+                !Task.isCancelled else {
                 return nil
             }
 
+            sourceItemTypes[eventOrTransactionID] = sourceItemType
             forwardingItems.append(forwardingItem)
         }
 
-        let currentTimelineIDs = Set(timelineController.timelineItems.compactMap { timelineItem in
-            (timelineItem as? EventBasedTimelineItemProtocol)?.id.eventOrTransactionID
-        })
+        await waitForEnqueuedTimelineUpdates()
+        guard !Task.isCancelled else { return nil }
+
         guard remainingIDs.isEmpty,
               forwardingItems.count == selectedIDs.count,
-              selectedIDs.isSubset(of: currentTimelineIDs) else {
+              sourceItemTypes.count == selectedIDs.count,
+              selectionMatchesCurrentTimeline(sourceItemTypes: sourceItemTypes,
+                                              selectedIDs: selectedIDs,
+                                              timelineItems: timelineController.timelineItems) else {
             return nil
         }
 
         return forwardingItems
+    }
+
+    private static func selectionMatchesCurrentTimeline(sourceItemTypes: [TimelineItemIdentifier.EventOrTransactionID: RoomTimelineItemType],
+                                                        selectedIDs: Set<TimelineItemIdentifier.EventOrTransactionID>,
+                                                        timelineItems: [RoomTimelineItemProtocol]) -> Bool {
+        var currentItems = [TimelineItemIdentifier.EventOrTransactionID: EventBasedTimelineItemProtocol]()
+        for case let currentItem as EventBasedTimelineItemProtocol in timelineItems {
+            guard let currentID = currentItem.id.eventOrTransactionID,
+                  selectedIDs.contains(currentID) else { continue }
+            guard currentItems.updateValue(currentItem, forKey: currentID) == nil else { return false }
+        }
+
+        return sourceItemTypes.allSatisfy { sourceID, sourceItemType in
+            guard let currentItem = currentItems[sourceID] else { return false }
+            return currentItem.isForwardable && RoomTimelineItemType(item: currentItem) == sourceItemType
+        }
+    }
+
+    private static func waitForEnqueuedTimelineUpdates() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
     }
 
     private static func makeForwardingItem(for itemID: TimelineItemIdentifier,
