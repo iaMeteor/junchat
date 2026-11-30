@@ -75,6 +75,32 @@ CI test commands:
 - CI help: `swift run tools ci --help`
 - Fastlane: `bundle exec fastlane lanes`
 
+### Local Xcode build-output lifecycle
+
+- For direct local `xcodebuild` invocations, use
+  `Tools/Scripts/run_xcodebuild.sh`. The existing `swift run tools ci ...`
+  commands remain the canonical CI entry points when retained test output is
+  required.
+- Reuse the wrapper's single stable DerivedData cache for each Git worktree.
+  Never create persistent paths containing task IDs, batch numbers, timestamps,
+  `review`, `final`, `rerun`, or agent names.
+- Only one ElementX Xcode build may run across the local worktrees at a time.
+  Do not bypass the global lock with a second permanent directory.
+  `ELEMENTX_ISOLATED_BUILD=1` provides a clean temporary cache when required,
+  but remains serialized; it is created under `${TMPDIR:-/tmp}` and removed on
+  every exit.
+- The wrapper rejects caller-supplied `-derivedDataPath` and
+  `-resultBundlePath`, serializes stable-cache access, removes its temporary
+  `.xcresult`, detects orphaned wrapper output, and enforces per-worktree and
+  total ElementX cache budgets. Do not lower those budgets merely to make a
+  failing task proceed.
+- Run focused schemes/tests while iterating. One integration owner runs the
+  full gate once on a settled revision; reviewers and subagents must not repeat
+  an unchanged full build.
+- Before deleting any output, confirm it is generated, ignored or untracked,
+  and unused. The worktree owner cleans isolated output and reports any retained
+  artifact with its path, purpose, size, and cleanup owner.
+
 ### Targets & Layout
 
 Key targets (each has a `target.yml`):
