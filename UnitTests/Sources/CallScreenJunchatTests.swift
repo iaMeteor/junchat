@@ -1691,6 +1691,134 @@ extension CallScreenJunchatTests {
     }
 }
 
+extension CallScreenJunchatBehaviorTests {
+    @Test
+    @MainActor
+    func webContentProcessTerminationCompletesAndDismissesCall() {
+        let fixture = makeLifecycleViewModel()
+        var dismissed = false
+        let cancellable = fixture.viewModel.actions.sink { action in
+            if case .dismiss = action {
+                dismissed = true
+            }
+        }
+        let coordinator = CallView.Coordinator(viewModelContext: fixture.viewModel.context) { _, _ in }
+        defer { coordinator.invalidate() }
+
+        coordinator.webViewWebContentProcessDidTerminate(WKWebView())
+
+        #expect(dismissed)
+        #expect(fixture.widgetDriver.stopCalled)
+        #expect(fixture.elementCallService.tearDownCallSessionGenerationCalled)
+        withExtendedLifetime(cancellable) { }
+    }
+
+    @Test
+    @MainActor
+    func invalidatedCoordinatorIgnoresWebContentProcessTermination() {
+        let fixture = makeLifecycleViewModel()
+        defer { fixture.viewModel.stop() }
+        var dismissed = false
+        let cancellable = fixture.viewModel.actions.sink { action in
+            if case .dismiss = action {
+                dismissed = true
+            }
+        }
+        let coordinator = CallView.Coordinator(viewModelContext: fixture.viewModel.context) { _, _ in }
+        coordinator.invalidate()
+
+        coordinator.webViewWebContentProcessDidTerminate(WKWebView())
+
+        #expect(!dismissed)
+        withExtendedLifetime(cancellable) { }
+    }
+
+    @Test
+    func elementCallBootstrapTextObserverUsesTargetedMutationsWithoutInterval() throws {
+        let context = try #require(JSContext())
+        let script = CallScreen.junchatElementCallBootstrapScript(language: "zh-Hans")
+        let result = try #require(context.evaluateScript("""
+        let setIntervalCalls = 0;
+        let treeWalkerCalls = 0;
+        let observedOptions = null;
+        let observerCallback = null;
+        const makeTextNode = (value) => ({ nodeType: 3, nodeValue: value });
+        const makeElement = (attrs = {}) => ({
+            nodeType: 1,
+            attrs,
+            getAttribute(name) { return this.attrs[name] || null; },
+            setAttribute(name, value) { this.attrs[name] = value; },
+            querySelectorAll() { return []; }
+        });
+        const body = makeElement();
+        const window = {
+            location: { href: "file:///app/index.html" },
+            addEventListener() {},
+            setTimeout() {},
+            setInterval() { setIntervalCalls += 1; },
+            NodeFilter: { SHOW_TEXT: 4 },
+            document: {
+                title: "",
+                body,
+                readyState: "complete",
+                addEventListener() {},
+                createTreeWalker() {
+                    treeWalkerCalls += 1;
+                    return { nextNode() { return false; } };
+                }
+            },
+            fetch: () => Promise.resolve({}),
+            localStorage: { removeItem() {}, setItem() {} }
+        };
+        const document = window.document;
+        const NodeFilter = window.NodeFilter;
+        const localStorage = window.localStorage;
+        const URL = function() {
+            return { pathname: "/index.html", hash: "", searchParams: { get() { return null; } } };
+        };
+        const URLSearchParams = function() { this.get = () => null; };
+        const MutationObserver = function(callback) {
+            observerCallback = callback;
+            this.observe = (_target, options) => { observedOptions = options; };
+        };
+        const console = { warn() {}, log() {}, info() {}, error() {}, debug() {} };
+        \(script)
+        const initialTreeWalkerCalls = treeWalkerCalls;
+        const textNode = makeTextNode("Handset Mode");
+        const attrElement = makeElement({ "aria-label": "Calling..." });
+        const addedTextNode = makeTextNode("Back to Speaker Mode");
+        observerCallback([
+            { type: "characterData", target: textNode },
+            { type: "attributes", target: attrElement },
+            { type: "childList", addedNodes: [addedTextNode] }
+        ]);
+        ({
+            setIntervalCalls,
+            initialTreeWalkerCalls,
+            finalTreeWalkerCalls: treeWalkerCalls,
+            observesAttributes: Boolean(observedOptions && observedOptions.attributes),
+            textValue: textNode.nodeValue,
+            ariaLabel: attrElement.getAttribute("aria-label"),
+            addedTextValue: addedTextNode.nodeValue
+        });
+        """).toDictionary() as? [String: Any])
+
+        #expect(context.exception == nil)
+        #expect(result["setIntervalCalls"] as? Int == 0)
+        #expect(result["initialTreeWalkerCalls"] as? Int == 1)
+        #expect(result["finalTreeWalkerCalls"] as? Int == 1)
+        #expect(result["observesAttributes"] as? Bool == true)
+        #expect(result["textValue"] as? String == "听筒模式")
+        #expect(result["ariaLabel"] as? String == "正在呼叫...")
+        #expect(result["addedTextValue"] as? String == "返回扬声器模式")
+    }
+
+    @Test
+    func widgetDriverFFIBridgeMatchesMatrixRustSDKContract() {
+        #expect(MatrixElementCallWidgetDriverFFIBridge.verifyABICompatibility())
+    }
+}
+
 private enum CallScreenJunchatTestError: Error {
     case javaScriptEvaluationFailed
 }

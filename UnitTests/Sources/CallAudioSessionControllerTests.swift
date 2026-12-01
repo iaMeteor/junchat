@@ -79,14 +79,28 @@ struct CallAudioSessionControllerTests {
     }
 
     @Test
-    func deactivateAfterCallOnlyClearsRouteOverride() {
+    func deactivateAfterCallClearsRouteOverrideAndRestoresAmbientCategory() throws {
         controller.activateForCall(voiceOnly: true)
         controller.routeAudioToSpeaker()
         controller.deactivateAfterCall()
 
         #expect(audioSessionMock.overrideOutputAudioPortReceivedPortOverride == AVAudioSession.PortOverride.none)
         #expect(audioSessionMock.setActiveOptionsCallsCount == 0)
-        #expect(audioSessionMock.setCategoryModeOptionsCallsCount == 1)
+        #expect(audioSessionMock.setAllowHapticsAndSystemSoundsDuringRecordingReceivedInValue == false)
+        #expect(audioSessionMock.setCategoryModeOptionsCallsCount == 2)
+        let restored = try #require(audioSessionMock.setCategoryModeOptionsReceivedArguments)
+        #expect(restored.category == .ambient)
+        #expect(restored.mode == .default)
+        #expect(restored.options == [])
+    }
+
+    @Test
+    func deactivateAfterCallWhenIdleDoesNotModifyAudioCategory() {
+        controller.deactivateAfterCall()
+
+        #expect(audioSessionMock.overrideOutputAudioPortReceivedPortOverride == AVAudioSession.PortOverride.none)
+        #expect(audioSessionMock.setCategoryModeOptionsCallsCount == 0)
+        #expect(audioSessionMock.setAllowHapticsAndSystemSoundsDuringRecordingCallsCount == 0)
     }
 
     @Test

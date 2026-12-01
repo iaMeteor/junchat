@@ -33,17 +33,20 @@ final class CallPictureInPictureRequestTracker {
     private enum State {
         case idle
         case starting(Attempt)
-        case timedOut(hadPendingRequest: Bool)
+        case timedOut(hadPendingRequest: Bool, recoveryTask: Task<Void, Never>?)
         case active
         case stopping(awaitingStartTerminal: Bool, shouldPublishStop: Bool)
         case invalidated
     }
 
     private let timeout: Duration
+    private let timedOutRecoveryDelay: Duration
     private var state = State.idle
 
-    init(timeout: Duration = .seconds(3)) {
+    init(timeout: Duration = .seconds(3),
+         timedOutRecoveryDelay: Duration = .seconds(10)) {
         self.timeout = timeout
+        self.timedOutRecoveryDelay = timedOutRecoveryDelay
     }
 
     func request(begin: @escaping @MainActor () async -> BeginResult) async -> RequestResult {
@@ -95,7 +98,8 @@ final class CallPictureInPictureRequestTracker {
         case .starting(let attempt):
             completeAttempt(id: attempt.id, with: .success(()), nextState: .active)
             return .started
-        case .timedOut:
+        case .timedOut(_, let recoveryTask):
+            recoveryTask?.cancel()
             state = .active
             return .started
         case .stopping(let awaitingStartTerminal, let shouldPublishStop):
@@ -112,7 +116,8 @@ final class CallPictureInPictureRequestTracker {
             completeAttempt(id: attempt.id,
                             with: .failure(.pictureInPictureNotAvailable),
                             nextState: .idle)
-        case .timedOut:
+        case .timedOut(_, let recoveryTask):
+            recoveryTask?.cancel()
             state = .idle
         case .stopping(let awaitingStartTerminal, _):
             if awaitingStartTerminal {
@@ -132,7 +137,8 @@ final class CallPictureInPictureRequestTracker {
                             nextState: nextState)
         case .active:
             state = .stopping(awaitingStartTerminal: false, shouldPublishStop: true)
-        case .timedOut:
+        case .timedOut(_, let recoveryTask):
+            recoveryTask?.cancel()
             state = .stopping(awaitingStartTerminal: true, shouldPublishStop: false)
         case .idle, .stopping, .invalidated:
             break
@@ -153,7 +159,11 @@ final class CallPictureInPictureRequestTracker {
         case .stopping(_, let shouldPublishStop):
             state = .stopping(awaitingStartTerminal: false, shouldPublishStop: false)
             return shouldPublishStop
-        case .idle, .timedOut:
+        case .idle:
+            state = .stopping(awaitingStartTerminal: false, shouldPublishStop: false)
+            return false
+        case .timedOut(_, let recoveryTask):
+            recoveryTask?.cancel()
             state = .stopping(awaitingStartTerminal: false, shouldPublishStop: false)
             return false
         case .invalidated:
@@ -167,7 +177,26 @@ final class CallPictureInPictureRequestTracker {
             completeAttempt(id: attempt.id,
                             with: .failure(.pictureInPictureNotAvailable),
                             nextState: .idle)
-        case .timedOut, .active, .stopping:
+        case .timedOut(_, let recoveryTask):
+            recoveryTask?.cancel()
+            state = .idle
+        case .active, .stopping:
+            state = .idle
+        case .idle, .invalidated:
+            break
+        }
+    }
+
+    func reset() {
+        switch state {
+        case .starting(let attempt):
+            completeAttempt(id: attempt.id,
+                            with: .failure(.pictureInPictureNotAvailable),
+                            nextState: .idle)
+        case .timedOut(_, let recoveryTask):
+            recoveryTask?.cancel()
+            state = .idle
+        case .active, .stopping:
             state = .idle
         case .idle, .invalidated:
             break
@@ -180,7 +209,10 @@ final class CallPictureInPictureRequestTracker {
             completeAttempt(id: attempt.id,
                             with: .failure(.pictureInPictureNotAvailable),
                             nextState: .invalidated)
-        case .idle, .timedOut, .active, .stopping:
+        case .timedOut(_, let recoveryTask):
+            recoveryTask?.cancel()
+            state = .invalidated
+        case .idle, .active, .stopping:
             state = .invalidated
         case .invalidated:
             break
@@ -262,7 +294,14 @@ final class CallPictureInPictureRequestTracker {
             return
         }
 
-        state = .timedOut(hadPendingRequest: !attempt.waiters.isEmpty)
+        let recoveryTask = Task { @MainActor [weak self, timedOutRecoveryDelay] in
+            try? await Task.sleep(for: timedOutRecoveryDelay)
+            guard let self, !Task.isCancelled else { return }
+            if case .timedOut = state {
+                state = .idle
+            }
+        }
+        state = .timedOut(hadPendingRequest: !attempt.waiters.isEmpty, recoveryTask: recoveryTask)
         attempt.waiters.values.forEach { $0.resume(returning: .failure(.pictureInPictureNotAvailable)) }
     }
 

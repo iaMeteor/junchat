@@ -72,6 +72,8 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
         let timeoutTask: Task<Void, Never>
     }
 
+    static let lockscreenUnlockTimeout: Duration = .seconds(60)
+
     private let pushRegistry: PKPushRegistry
     private let callController: any CXCallControllerProtocol
     private var callProvider: CXProviderProtocol
@@ -178,6 +180,10 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
             answerCallTask != nil ||
             applicationActiveWaiter != nil ||
             callProviderAudioSessionDeactivationWaiter != nil
+    }
+
+    var isWaitingForApplicationActive: Bool {
+        applicationActiveWaiter != nil
     }
 
     private let actionsSubject: PassthroughSubject<ElementCallServiceAction, Never> = .init()
@@ -420,13 +426,21 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
 
     func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload, for type: PKPushType, completion: @escaping () -> Void) {
         guard let details = incomingPushDetails(from: payload) else {
-            completion()
+            reportIgnoredIncomingPush(reason: .failed, completion: completion)
             return
         }
 
         guard ongoingCallID?.roomID != details.roomID else {
             MXLog.warning("Call already ongoing, ignoring incoming push")
-            completion()
+            reportIgnoredIncomingPush(reason: .answeredElsewhere, completion: completion)
+            return
+        }
+
+        if let existingIncomingCallID = incomingCallID,
+           existingIncomingCallID.roomID == details.roomID,
+           existingIncomingCallID.rtcNotificationID == details.rtcNotificationID {
+            MXLog.warning("Duplicate incoming push for active ringing call, ignoring incoming push")
+            reportIgnoredIncomingPush(reason: .answeredElsewhere, completion: completion)
             return
         }
 
@@ -441,7 +455,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
         acceptedIncomingCallID = nil
         incomingCallID = callID
         guard let incomingCallIdentity = currentIncomingCallIdentity else {
-            completion()
+            reportIgnoredIncomingPush(reason: .failed, completion: completion)
             return
         }
 
@@ -575,8 +589,15 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
                 return
             }
 
-            if !didBecomeActive {
-                MXLog.warning("[JunchatCall] Timed out waiting for app to become active during CallKit answer handoff")
+            guard didBecomeActive || applicationStateProvider() == .active else {
+                MXLog.warning("[JunchatCall] Timed out waiting for app to become active during CallKit answer handoff; ending call cleanly")
+                answerCallHandoffIdentity = nil
+                answerCallTask = nil
+                activeCallKitIDs.remove(incomingCallID.callKitID)
+                callProvider.reportCall(with: incomingCallID.callKitID, endedAt: nil, reason: .failed)
+                clearIncomingCall(ifMatches: incomingCallIdentity)
+                await sendDeclineCallEvent(incomingCallID)
+                return
             }
 
             let audioSessionDeactivationGeneration = callProviderAudioSessionDeactivationGeneration
@@ -640,7 +661,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
                     }
                 }
                 let timeoutTask = Task { @MainActor [weak self] in
-                    try? await self?.timeProvider.clock.sleep(for: .seconds(15))
+                    try? await self?.timeProvider.clock.sleep(for: Self.lockscreenUnlockTimeout)
                     guard let self, !Task.isCancelled else { return }
                     resumeApplicationActiveWaiter(id: waiterID, result: false)
                 }
@@ -1018,6 +1039,23 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
 
             MXLog.debug("Call declined elsewhere")
             reportEndedCall(incomingCallIdentity: incomingCallIdentity, reason: .declinedElsewhere)
+        }
+    }
+
+    private func reportIgnoredIncomingPush(reason: CXCallEndedReason, completion: @escaping () -> Void) {
+        // iOS 13+ requires every VoIP push to report a CallKit incoming call synchronously before returning,
+        // otherwise PushKit terminates the process and may stop delivering future VoIP pushes.
+        let throwawayCallKitID = UUID()
+        let update = CXCallUpdate()
+        update.hasVideo = false
+        let callProvider = callProvider
+        callProvider.reportNewIncomingCall(with: throwawayCallKitID, update: update) { error in
+            if let error {
+                MXLog.error("Failed reporting ignored incoming VoIP push to CallKit: \(CallDiagnostics.errorSummary(error))")
+            } else {
+                callProvider.reportCall(with: throwawayCallKitID, endedAt: nil, reason: reason)
+            }
+            completion()
         }
     }
 

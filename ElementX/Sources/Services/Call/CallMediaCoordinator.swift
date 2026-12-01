@@ -179,6 +179,7 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
     private let pictureInPictureMaxAttempts: Int
     private let pictureInPictureMaxTransitionWaits: Int
     private let pictureInPictureMaxReadinessWaits: Int
+    private let ringbackTimeout: Duration
     private let sessionGeneration: ElementCallSessionGeneration
     private let sessionOwnership: CallMediaSessionOwnership
 
@@ -192,6 +193,7 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
     private var notificationCancellables = Set<AnyCancellable>()
     private var lifecycleEventHandler: CallMediaLifecycleEventHandler?
     private var pictureInPictureAttemptHandler: CallPictureInPictureAttemptHandler?
+    private var ringbackTimeoutTask: Task<Void, Never>?
     private var routeRecoveryTask: Task<Void, Never>?
     private var lifecycleRecoveryTask: Task<Void, Never>?
     private var pictureInPictureRecoveryTask: Task<Void, Never>?
@@ -212,6 +214,7 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
          pictureInPictureMaxAttempts: Int = 6,
          pictureInPictureMaxTransitionWaits: Int = 30,
          pictureInPictureMaxReadinessWaits: Int = 30,
+         ringbackTimeout: Duration = .seconds(60),
          sessionGeneration: ElementCallSessionGeneration = .init(),
          sessionOwnership: CallMediaSessionOwnership? = nil) {
         self.voiceOnly = voiceOnly
@@ -227,6 +230,7 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
         self.pictureInPictureMaxAttempts = pictureInPictureMaxAttempts
         self.pictureInPictureMaxTransitionWaits = pictureInPictureMaxTransitionWaits
         self.pictureInPictureMaxReadinessWaits = max(1, pictureInPictureMaxReadinessWaits)
+        self.ringbackTimeout = ringbackTimeout
         self.sessionGeneration = sessionGeneration
         let sessionOwnership = sessionOwnership ?? CallMediaSessionOwnership()
         self.sessionOwnership = sessionOwnership
@@ -251,6 +255,7 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
         audioSessionController.activateForCall(voiceOnly: voiceOnly)
         if playConnectedTone, !hasRemoteMediaConnected {
             ringbackTonePlayer.start()
+            startRingbackTimeoutIfNeeded()
         }
         restoreSelectedOutput()
     }
@@ -312,6 +317,8 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
         guard !hasStopped, ownsSharedMediaState, !hasRemoteMediaConnected else { return false }
 
         hasRemoteMediaConnected = true
+        ringbackTimeoutTask?.cancel()
+        ringbackTimeoutTask = nil
         restoreSelectedOutput()
         ringbackTonePlayer.stop()
         if playConnectedTone, !hasPlayedConnectedTone {
@@ -348,6 +355,8 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
 
         hasStopped = true
         notificationCancellables.removeAll()
+        ringbackTimeoutTask?.cancel()
+        ringbackTimeoutTask = nil
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
         lifecycleRecoveryTask?.cancel()
@@ -362,6 +371,17 @@ final class CallMediaCoordinator: CallMediaCoordinatorProtocol {
         if sessionOwnership.release(sessionGeneration) {
             audioSessionController.deactivateAfterCall()
             setProximityMonitoringEnabled(false)
+        }
+    }
+
+    private func startRingbackTimeoutIfNeeded() {
+        guard ringbackTimeoutTask == nil else { return }
+        ringbackTimeoutTask = Task { [weak self, ringbackTimeout] in
+            try? await Task.sleep(for: ringbackTimeout)
+            guard let self, !Task.isCancelled, !hasStopped, !hasRemoteMediaConnected else { return }
+            MXLog.info("[JunchatCall] Ringback timed out without an answer; stopping ringback tone")
+            ringbackTimeoutTask = nil
+            ringbackTonePlayer.stop()
         }
     }
 

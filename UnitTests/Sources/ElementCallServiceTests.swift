@@ -622,13 +622,19 @@ final class ElementCallServiceTests {
     }
     
     @Test
-    func expiredRingLifetimeIsIgnored() async {
+    func expiredRingLifetimeIsIgnored() async throws {
         #expect(!callProvider.reportNewIncomingCallWithUpdateCompletionCalled)
-        
+
+        var receivedIncomingCallRequestCount = 0
+        let cancellable = service.actions.sink { action in
+            if case .receivedIncomingCallRequest = action {
+                receivedIncomingCallRequestCount += 1
+            }
+        }
         let pushPayload = PKPushPayloadMock().updatingExpiration(currentDate, lifetime: 20)
-        
+
         currentDate = currentDate.addingTimeInterval(60)
-        
+
         await confirmation { confirmation in
             service.pushRegistry(pushRegistry,
                                  didReceiveIncomingPushWith: pushPayload,
@@ -636,22 +642,32 @@ final class ElementCallServiceTests {
                 confirmation()
             }
         }
-        
-        #expect(!callProvider.reportNewIncomingCallWithUpdateCompletionCalled)
+
+        let reported = try #require(callProvider.reportNewIncomingCallWithUpdateCompletionReceivedArguments)
+        let ended = try #require(callProvider.reportCallWithEndedAtReasonReceivedArguments)
+        #expect(callProvider.reportNewIncomingCallWithUpdateCompletionCallsCount == 1)
+        #expect(ended.uuid == reported.uuid)
+        #expect(ended.reason == .failed)
         #expect(service.incomingCallRoomIDPublisher.value == nil)
+        #expect(receivedIncomingCallRequestCount == 0)
+        withExtendedLifetime(cancellable) { }
     }
 
     @Test(arguments: [ElementCallServiceNotificationKey.roomID.rawValue,
                       ElementCallServiceNotificationKey.rtcNotifyEventID.rawValue,
                       ElementCallServiceNotificationKey.expirationDate.rawValue])
-    func missingRequiredPushFieldDoesNotPublishIncomingCall(key: String) async {
+    func missingRequiredPushFieldDoesNotPublishIncomingCall(key: String) async throws {
         let payload = PKPushPayloadMock()
             .updatingExpiration(currentDate, lifetime: 30)
             .removing(key)
 
         await receiveIncomingPush(payload)
 
-        #expect(!callProvider.reportNewIncomingCallWithUpdateCompletionCalled)
+        let reported = try #require(callProvider.reportNewIncomingCallWithUpdateCompletionReceivedArguments)
+        let ended = try #require(callProvider.reportCallWithEndedAtReasonReceivedArguments)
+        #expect(callProvider.reportNewIncomingCallWithUpdateCompletionCallsCount == 1)
+        #expect(ended.uuid == reported.uuid)
+        #expect(ended.reason == .failed)
         #expect(service.incomingCallRoomIDPublisher.value == nil)
     }
 
@@ -668,8 +684,49 @@ final class ElementCallServiceTests {
             await receiveIncomingPush(payload)
         }
 
-        #expect(!callProvider.reportNewIncomingCallWithUpdateCompletionCalled)
+        #expect(callProvider.reportNewIncomingCallWithUpdateCompletionCallsCount == invalidPayloads.count)
+        #expect(callProvider.reportCallWithEndedAtReasonCallsCount == invalidPayloads.count)
+        #expect(callProvider.reportCallWithEndedAtReasonReceivedInvocations.allSatisfy { $0.reason == .failed })
         #expect(service.incomingCallRoomIDPublisher.value == nil)
+    }
+
+    @Test
+    func duplicatePushForOngoingAndRingingCallsReportsThrowawayCallAndEndsAsAnsweredElsewhere() async throws {
+        // Duplicate push for an already-ringing call reports a throwaway CallKit UUID and ends it immediately.
+        let ringingPayload = PKPushPayloadMock()
+            .updatingExpiration(currentDate, lifetime: 30)
+            .updatingRoomID("!dup:example.com")
+            .updatingRTCNotificationID("$dup")
+        await receiveIncomingPush(ringingPayload)
+        let activeIncoming = try #require(service.incomingCallIdentityPublisher.value)
+
+        await receiveIncomingPush(ringingPayload)
+        let duplicateRingingReport = try #require(callProvider.reportNewIncomingCallWithUpdateCompletionReceivedArguments)
+        let duplicateRingingEnded = try #require(callProvider.reportCallWithEndedAtReasonReceivedArguments)
+        #expect(duplicateRingingReport.uuid != activeIncoming.callKitID)
+        #expect(duplicateRingingEnded.uuid == duplicateRingingReport.uuid)
+        #expect(duplicateRingingEnded.reason == .answeredElsewhere)
+        #expect(service.incomingCallIdentityPublisher.value == activeIncoming)
+
+        // Duplicate push for an ongoing call reports a throwaway CallKit UUID and ends it as answeredElsewhere.
+        let generation = ElementCallSessionGeneration()
+        service.registerCallSession(generation: generation)
+        await service.setupCallSession(roomID: "!ongoing:example.com",
+                                       roomDisplayName: "Ongoing",
+                                       isVoiceCall: true,
+                                       incomingCallIdentity: nil,
+                                       generation: generation)
+        let ongoingPush = PKPushPayloadMock()
+            .updatingExpiration(currentDate, lifetime: 30)
+            .updatingRoomID("!ongoing:example.com")
+            .updatingRTCNotificationID("$ongoing")
+        await receiveIncomingPush(ongoingPush)
+
+        let duplicateOngoingReport = try #require(callProvider.reportNewIncomingCallWithUpdateCompletionReceivedArguments)
+        let duplicateOngoingEnded = try #require(callProvider.reportCallWithEndedAtReasonReceivedArguments)
+        #expect(duplicateOngoingEnded.uuid == duplicateOngoingReport.uuid)
+        #expect(duplicateOngoingEnded.reason == .answeredElsewhere)
+        #expect(service.ongoingCallRoomIDPublisher.value == "!ongoing:example.com")
     }
 
     @Test
@@ -1293,6 +1350,118 @@ extension ElementCallServiceTests {
 
         #expect(!service.hasPendingAnswerCallHandoff)
         #expect(startedRooms.isEmpty)
+        withExtendedLifetime((cancellable, provider)) { }
+    }
+
+    @Test
+    func lockscreenAnswerHandoffStaysAlivePastFifteenSecondsAndCompletesOnLateUnlock() async throws {
+        let notificationCenter = NotificationCenter()
+        var applicationState: UIApplication.State = .background
+        let dateProvider: () -> Date = { self.currentDate }
+        service = ElementCallService(callProvider: callProvider,
+                                     callController: callController,
+                                     timeProvider: TimeProvider(clock: testClock, now: dateProvider),
+                                     ignoresCallKitEndActions: false,
+                                     fulfillCallKitAction: callKitActionRecorder.fulfill,
+                                     applicationStateProvider: { applicationState },
+                                     notificationCenter: notificationCenter)
+
+        let roomID = "!lockscreen-late:example.com"
+        await receiveIncomingPush(PKPushPayloadMock()
+            .updatingExpiration(currentDate, lifetime: 60)
+            .updatingRoomID(roomID)
+            .updatingRTCNotificationID("$lockscreen-late"))
+        let incomingCallIdentity = try #require(service.incomingCallIdentityPublisher.value)
+        var startedRoomID: String?
+        let cancellable = service.actions.sink { action in
+            if case .startCall(let roomID, _, _) = action {
+                startedRoomID = roomID
+            }
+        }
+        let provider = CXProvider(configuration: CXProviderConfiguration())
+
+        service.provider(provider, perform: CXAnswerCallAction(call: incomingCallIdentity.callKitID))
+        await Task.yield()
+        await testClock.advance(by: .seconds(1))
+        await waitUntil { self.service.isWaitingForApplicationActive }
+        for _ in 0..<3 {
+            await Task.yield()
+        }
+        await testClock.advance(by: .seconds(20))
+        await Task.yield()
+
+        // Must stay alive in CallKit past 15s and NEVER start WebKit in the background.
+        #expect(service.hasPendingAnswerCallHandoff)
+        #expect(!callProvider.reportCallWithEndedAtReasonCalled)
+        #expect(startedRoomID == nil)
+
+        applicationState = .active
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        await waitUntil {
+            self.callProvider.reportCallWithEndedAtReasonReceivedInvocations.contains {
+                $0.uuid == incomingCallIdentity.callKitID && $0.reason == .remoteEnded
+            }
+        }
+        service.provider(provider, didDeactivate: AVAudioSession.sharedInstance())
+        await waitUntil { startedRoomID == roomID }
+
+        #expect(startedRoomID == roomID)
+        #expect(!service.hasPendingAnswerCallHandoff)
+        withExtendedLifetime((cancellable, provider)) { }
+    }
+
+    @Test
+    func lockscreenAnswerHandoffEndsCleanlyAndDeclinesWhenUnlockTimesOut() async throws {
+        let notificationCenter = NotificationCenter()
+        let dateProvider: () -> Date = { self.currentDate }
+        service = ElementCallService(callProvider: callProvider,
+                                     callController: callController,
+                                     timeProvider: TimeProvider(clock: testClock, now: dateProvider),
+                                     ignoresCallKitEndActions: false,
+                                     fulfillCallKitAction: callKitActionRecorder.fulfill,
+                                     applicationStateProvider: { .background },
+                                     notificationCenter: notificationCenter)
+
+        let roomID = "!lockscreen-timeout:example.com"
+        let roomProxy = JoinedRoomProxyMock(.init(id: roomID, name: "Lockscreen Timeout"))
+        roomProxy.declineCallNotificationIDReturnValue = .success(())
+        roomProxy.subscribeToCallDeclineEventsRtcNotificationEventIDListenerReturnValue = .success(TaskHandleSDKMock())
+        let clientProxy = ClientProxyMock(.init())
+        clientProxy.roomForIdentifierClosure = { requestedRoomID in
+            requestedRoomID == roomID ? .joined(roomProxy) : nil
+        }
+        service.setClientProxy(clientProxy)
+
+        await receiveIncomingPush(PKPushPayloadMock()
+            .updatingExpiration(currentDate, lifetime: 120)
+            .updatingRoomID(roomID)
+            .updatingRTCNotificationID("$lockscreen-timeout"))
+        let incomingCallIdentity = try #require(service.incomingCallIdentityPublisher.value)
+        var startedRooms = [String]()
+        let cancellable = service.actions.sink { action in
+            if case .startCall(let roomID, _, _) = action {
+                startedRooms.append(roomID)
+            }
+        }
+        let provider = CXProvider(configuration: CXProviderConfiguration())
+
+        service.provider(provider, perform: CXAnswerCallAction(call: incomingCallIdentity.callKitID))
+        await Task.yield()
+        await testClock.advance(by: .seconds(1))
+        await waitUntil { self.service.isWaitingForApplicationActive }
+        for _ in 0..<3 {
+            await Task.yield()
+        }
+        await testClock.advance(by: ElementCallService.lockscreenUnlockTimeout)
+        await waitUntil { roomProxy.declineCallNotificationIDCalled }
+
+        #expect(startedRooms.isEmpty)
+        #expect(!service.hasPendingAnswerCallHandoff)
+        #expect(service.incomingCallIdentityPublisher.value == nil)
+        #expect(callProvider.reportCallWithEndedAtReasonReceivedInvocations.contains {
+            $0.uuid == incomingCallIdentity.callKitID && $0.reason == .failed
+        })
+        #expect(roomProxy.declineCallNotificationIDReceivedNotificationID == "$lockscreen-timeout")
         withExtendedLifetime((cancellable, provider)) { }
     }
 }

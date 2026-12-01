@@ -403,6 +403,46 @@ struct CallMediaCoordinatorTests {
         #expect(proximityValues.last == false)
     }
 
+    @Test
+    func ringbackStopsAutomaticallyAfterNoAnswerTimeout() async {
+        let ringbackTonePlayer = TestCallRingbackTonePlayer()
+        let coordinator = CallMediaCoordinator(voiceOnly: true,
+                                               playConnectedTone: true,
+                                               audioSessionController: .init(audioSession: AudioSessionMock()),
+                                               connectedTonePlayer: { },
+                                               ringbackTonePlayer: ringbackTonePlayer,
+                                               setProximityMonitoringEnabled: { _ in },
+                                               ringbackTimeout: .milliseconds(20))
+
+        coordinator.prepareForCall()
+        #expect(ringbackTonePlayer.startCallCount == 1)
+        #expect(ringbackTonePlayer.stopCallCount == 0)
+
+        await waitUntil { ringbackTonePlayer.stopCallCount == 1 }
+        #expect(ringbackTonePlayer.stopCallCount == 1)
+        coordinator.stop()
+    }
+
+    @Test
+    func remoteMediaConnectedCancelsRingbackTimeout() async throws {
+        let ringbackTonePlayer = TestCallRingbackTonePlayer()
+        let coordinator = CallMediaCoordinator(voiceOnly: true,
+                                               playConnectedTone: true,
+                                               audioSessionController: .init(audioSession: AudioSessionMock()),
+                                               connectedTonePlayer: { },
+                                               ringbackTonePlayer: ringbackTonePlayer,
+                                               setProximityMonitoringEnabled: { _ in },
+                                               ringbackTimeout: .milliseconds(20))
+
+        coordinator.prepareForCall()
+        _ = coordinator.remoteMediaConnected()
+        #expect(ringbackTonePlayer.stopCallCount == 1)
+
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(ringbackTonePlayer.stopCallCount == 1)
+        coordinator.stop()
+    }
+
     private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<100 {
             guard !condition() else { return }

@@ -380,6 +380,7 @@ struct CallView: UIViewRepresentable {
         func load(_ url: URL) {
             guard self.url != url else { return }
             self.url = url
+            pictureInPictureRequestTracker.reset()
             urlLoader(webView, url)
         }
 
@@ -526,8 +527,17 @@ struct CallView: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             guard !isInvalidated else { return }
+            MXLog.error("[JunchatCallWebView] WebKit content process terminated; ending call cleanly")
             viewModelContext?.viewState.diagnostics?.record(stage: .lifecycle, status: .failed, code: .unknown, state: .ended)
             viewModelContext?.viewState.diagnostics?.flush()
+            pictureInPictureWebModeTask?.cancel()
+            pictureInPictureWebModeTask = nil
+            pictureInPictureValidationTask?.cancel()
+            pictureInPictureValidationTask = nil
+            microphoneCaptureRecoveryTask?.cancel()
+            microphoneCaptureRecoveryTask = nil
+            stopPictureInPicture()
+            viewModelContext?.send(viewAction: .webContentProcessTerminated)
         }
 
         // MARK: - Picture in Picture
@@ -1109,61 +1119,104 @@ private extension CallView.Coordinator {
                 return sanitizedConfig;
             };
 
-            const replaceJunchatVisibleText = () => {
-                const root = document.body || document.documentElement;
-                if (!root || !window.NodeFilter) {
+            const replaceJunchatTextNode = (node, replacements) => {
+                const value = node && node.nodeValue;
+                if (!value) {
                     return;
                 }
 
-                const replacements = junchatTextReplacements[junchatLanguage] || junchatTextReplacements["zh-Hans"];
+                const trimmed = value.trim();
+                const replacement = replacements[trimmed] || replacements[trimmed.replace(/\\s+/g, " ")];
+                if (!replacement || replacement === trimmed) {
+                    return;
+                }
+
+                node.nodeValue = value.replace(trimmed, replacement);
+            };
+
+            const replaceJunchatElementAttributes = (element, replacements) => {
+                if (!element || typeof element.getAttribute !== "function") {
+                    return;
+                }
+
+                ["aria-label", "title"].forEach((attribute) => {
+                    const value = element.getAttribute(attribute);
+                    if (!value) {
+                        return;
+                    }
+                    const trimmed = value.trim();
+                    const replacement = replacements[trimmed] || replacements[trimmed.replace(/\\s+/g, " ")];
+                    if (replacement && replacement !== value) {
+                        element.setAttribute(attribute, replacement);
+                    }
+                });
+            };
+
+            const replaceJunchatVisibleTextInSubtree = (root, replacements) => {
+                if (!root) {
+                    return;
+                }
+
+                if (root.nodeType === 3) {
+                    replaceJunchatTextNode(root, replacements);
+                    return;
+                }
+
+                replaceJunchatElementAttributes(root, replacements);
+                if (typeof root.querySelectorAll === "function") {
+                    root.querySelectorAll("[aria-label], [title]").forEach((element) => {
+                        replaceJunchatElementAttributes(element, replacements);
+                    });
+                }
+
+                if (!window.NodeFilter || typeof document.createTreeWalker !== "function") {
+                    return;
+                }
+
                 const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
                 const nodes = [];
                 while (walker.nextNode()) {
                     nodes.push(walker.currentNode);
                 }
+                nodes.forEach((node) => replaceJunchatTextNode(node, replacements));
+            };
 
-                nodes.forEach((node) => {
-                    const value = node.nodeValue;
-                    if (!value) {
-                        return;
-                    }
-
-                    const trimmed = value.trim();
-                    const replacement = replacements[trimmed] || replacements[trimmed.replace(/\\s+/g, " ")];
-                    if (!replacement || replacement === trimmed) {
-                        return;
-                    }
-
-                    node.nodeValue = value.replace(trimmed, replacement);
-                });
-
-                document.querySelectorAll("[aria-label], [title]").forEach((element) => {
-                    ["aria-label", "title"].forEach((attribute) => {
-                        const value = element.getAttribute(attribute);
-                        if (!value) {
-                            return;
-                        }
-                        const replacement = replacements[value.trim()] || replacements[value.trim().replace(/\\s+/g, " ")];
-                        if (replacement && replacement !== value) {
-                            element.setAttribute(attribute, replacement);
-                        }
-                    });
-                });
+            const replaceJunchatVisibleText = () => {
+                const root = document.body || document.documentElement;
+                const replacements = junchatTextReplacements[junchatLanguage] || junchatTextReplacements["zh-Hans"];
+                replaceJunchatVisibleTextInSubtree(root, replacements);
             };
 
             const startJunchatTextObserver = () => {
+                const replacements = junchatTextReplacements[junchatLanguage] || junchatTextReplacements["zh-Hans"];
                 replaceJunchatVisibleText();
                 const root = document.body || document.documentElement;
                 if (!root || typeof MutationObserver === "undefined") {
                     return;
                 }
 
-                new MutationObserver(replaceJunchatVisibleText).observe(root, {
+                new MutationObserver((mutations) => {
+                    if (!Array.isArray(mutations)) {
+                        return;
+                    }
+                    mutations.forEach((mutation) => {
+                        if (mutation.type === "characterData") {
+                            replaceJunchatTextNode(mutation.target, replacements);
+                        } else if (mutation.type === "attributes") {
+                            replaceJunchatElementAttributes(mutation.target, replacements);
+                        } else if (mutation.type === "childList" && mutation.addedNodes) {
+                            Array.from(mutation.addedNodes).forEach((node) => {
+                                replaceJunchatVisibleTextInSubtree(node, replacements);
+                            });
+                        }
+                    });
+                }).observe(root, {
                     childList: true,
                     subtree: true,
-                    characterData: true
+                    characterData: true,
+                    attributes: true,
+                    attributeFilter: ["aria-label", "title"]
                 });
-                window.setInterval(replaceJunchatVisibleText, 1000);
             };
 
             const installJunchatCallConnectedToneBridge = () => {

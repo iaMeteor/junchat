@@ -192,6 +192,9 @@ class CallScreenViewModel: CallScreenViewModelType, CallScreenViewModelProtocol 
         case .endCall:
             MXLog.info("[JunchatCall] end call requested by user")
             requestHangup(shouldDismiss: true)
+        case .webContentProcessTerminated:
+            MXLog.error("[JunchatCall] WebKit content process terminated; completing call")
+            completeCall()
         case .mediaCapturePermissionGranted:
             logAudioSessionSnapshot(reason: "before media capture permission grant handling")
             callMediaCoordinator.mediaCapturePermissionGranted()

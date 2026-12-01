@@ -36,11 +36,20 @@ final class CallAudioSessionController {
     }
 
     func deactivateAfterCall() {
+        let wasPrepared = preparedVoiceOnly != nil
         preparedVoiceOnly = nil
         do {
             try audioSession.overrideOutputAudioPort(.none)
         } catch {
             MXLog.error("Failed clearing call audio route override: \(error)")
+        }
+
+        guard wasPrepared else { return }
+        do {
+            try audioSession.setAllowHapticsAndSystemSoundsDuringRecording(false)
+            try audioSession.setCategory(.ambient, mode: .default, options: [])
+        } catch {
+            MXLog.error("Failed restoring audio session category after call: \(error)")
         }
     }
 

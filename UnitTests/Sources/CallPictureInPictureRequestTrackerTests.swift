@@ -497,6 +497,69 @@ struct CallPictureInPictureRequestTrackerTests {
         #expect(tracker.didStart() == .started)
     }
 
+    @Test
+    func timedOutStateResetsAutomaticallyAfterRecoveryDelay() async throws {
+        let tracker = CallPictureInPictureRequestTracker(timeout: .milliseconds(10),
+                                                         timedOutRecoveryDelay: .milliseconds(25))
+        var beginCount = 0
+
+        let timedOutResult = await tracker.request {
+            beginCount += 1
+            return .awaitingDelegate
+        }
+        expectUnavailable(timedOutResult)
+
+        let blockedResult = await tracker.request {
+            beginCount += 1
+            return .awaitingDelegate
+        }
+        expectTransitionInProgress(blockedResult)
+        #expect(beginCount == 1)
+
+        try await Task.sleep(for: .milliseconds(40))
+
+        let retryTask = Task { @MainActor in
+            await tracker.request {
+                beginCount += 1
+                return .awaitingDelegate
+            }
+        }
+        await waitUntil { beginCount == 2 }
+        tracker.didStart()
+
+        let retryResult = await retryTask.value
+        expectSuccess(retryResult)
+        #expect(beginCount == 2)
+    }
+
+    @Test
+    func resetClearsTimedOutStateImmediatelyForNewCall() async {
+        let tracker = CallPictureInPictureRequestTracker(timeout: .milliseconds(10),
+                                                         timedOutRecoveryDelay: .seconds(10))
+        var beginCount = 0
+
+        let timedOutResult = await tracker.request {
+            beginCount += 1
+            return .awaitingDelegate
+        }
+        expectUnavailable(timedOutResult)
+
+        tracker.reset()
+
+        let nextTask = Task { @MainActor in
+            await tracker.request {
+                beginCount += 1
+                return .awaitingDelegate
+            }
+        }
+        await waitUntil { beginCount == 2 }
+        tracker.didStart()
+
+        let nextResult = await nextTask.value
+        expectSuccess(nextResult)
+        #expect(beginCount == 2)
+    }
+
     private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<20 {
             guard !condition() else { return }

@@ -710,6 +710,132 @@ final class ElementCallRustFutureRegistry: @unchecked Sendable {
     }
 }
 
+/// Safety boundary isolating direct UniFFI C-ABI calls used by `MatrixElementCallWidgetDriverRuntime`.
+///
+/// Why this bridge exists:
+/// The generated Swift `async` wrappers on `WidgetDriver` / `WidgetDriverHandle` do not cancel the
+/// underlying Rust future when the calling Swift `Task` is cancelled, which leaks long-lived widget
+/// receive/run tasks when a call ends. Polling the UniFFI future handles directly allows
+/// `ElementCallRustFutureRegistry` to cancel and free every in-flight Rust future deterministically.
+///
+/// Upgrade / ABI contract:
+/// All direct `ffi_matrix_sdk_ffi_*` and `uniffi_matrix_sdk_ffi_*` calls are centralized here and
+/// guarded by both compile-time signature type-checks and runtime UniFFI contract/checksum checks.
+/// If a `MatrixRustSDK` upgrade changes any symbol signature, contract version, or wire format,
+/// compilation or `verifyABICompatibility()` fails loudly instead of silently misbehaving.
+enum MatrixElementCallWidgetDriverFFIBridge {
+    static let expectedContractVersion: UInt32 = 30
+    static let expectedWidgetDriverRunChecksum: UInt16 = 61502
+    static let expectedWidgetDriverHandleRecvChecksum: UInt16 = 10867
+    static let expectedWidgetDriverHandleSendChecksum: UInt16 = 27865
+
+    static let callSuccessStatusCode: Int8 = 0
+    static let callCancelledStatusCode: Int8 = 3
+
+    // Compile-time ABI signature guards: any MatrixRustSDK C-header signature drift breaks compilation here.
+    private static let widgetDriverRunFn: (UInt64, UInt64, UInt64) -> UInt64 = uniffi_matrix_sdk_ffi_fn_method_widgetdriver_run
+    private static let widgetDriverHandleRecvFn: (UInt64) -> UInt64 = uniffi_matrix_sdk_ffi_fn_method_widgetdriverhandle_recv
+    private static let widgetDriverHandleSendFn: (UInt64, RustBuffer) -> UInt64 = uniffi_matrix_sdk_ffi_fn_method_widgetdriverhandle_send
+    private static let rustFuturePollVoidFn: (UInt64, UniffiRustFutureContinuationCallback, UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_poll_void
+    private static let rustFutureCancelVoidFn: (UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_cancel_void
+    private static let rustFutureFreeVoidFn: (UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_free_void
+    private static let rustFutureCompleteVoidFn: (UInt64, UnsafeMutablePointer<RustCallStatus>) -> Void = ffi_matrix_sdk_ffi_rust_future_complete_void
+    private static let rustFuturePollRustBufferFn: (UInt64, UniffiRustFutureContinuationCallback, UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer
+    private static let rustFutureCancelRustBufferFn: (UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_cancel_rust_buffer
+    private static let rustFutureFreeRustBufferFn: (UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_free_rust_buffer
+    private static let rustFutureCompleteRustBufferFn: (UInt64, UnsafeMutablePointer<RustCallStatus>) -> RustBuffer = ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer
+    private static let rustFuturePollInt8Fn: (UInt64, UniffiRustFutureContinuationCallback, UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_poll_i8
+    private static let rustFutureCancelInt8Fn: (UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_cancel_i8
+    private static let rustFutureFreeInt8Fn: (UInt64) -> Void = ffi_matrix_sdk_ffi_rust_future_free_i8
+    private static let rustFutureCompleteInt8Fn: (UInt64, UnsafeMutablePointer<RustCallStatus>) -> Int8 = ffi_matrix_sdk_ffi_rust_future_complete_i8
+    private static let rustBufferFromBytesFn: (ForeignBytes, UnsafeMutablePointer<RustCallStatus>) -> RustBuffer = ffi_matrix_sdk_ffi_rustbuffer_from_bytes
+    private static let rustBufferFreeFn: (RustBuffer, UnsafeMutablePointer<RustCallStatus>) -> Void = ffi_matrix_sdk_ffi_rustbuffer_free
+
+    static func verifyABICompatibility() -> Bool {
+        ffi_matrix_sdk_ffi_uniffi_contract_version() == expectedContractVersion &&
+            uniffi_matrix_sdk_ffi_checksum_method_widgetdriver_run() == expectedWidgetDriverRunChecksum &&
+            uniffi_matrix_sdk_ffi_checksum_method_widgetdriverhandle_recv() == expectedWidgetDriverHandleRecvChecksum &&
+            uniffi_matrix_sdk_ffi_checksum_method_widgetdriverhandle_send() == expectedWidgetDriverHandleSendChecksum
+    }
+
+    static func ensureInitialized() {
+        uniffiEnsureMatrixSdkFfiInitialized()
+        if !verifyABICompatibility() {
+            MXLog.error("Element Call UniFFI widget driver ABI check failed; MatrixRustSDK version drifted from bridged checksums")
+        }
+    }
+
+    static func startRun(driver: WidgetDriver, room: Room, capabilitiesProvider: WidgetCapabilitiesProvider) -> UInt64 {
+        widgetDriverRunFn(driver.uniffiCloneHandle(),
+                          FfiConverterTypeRoom_lower(room),
+                          FfiConverterCallbackInterfaceWidgetCapabilitiesProvider_lower(capabilitiesProvider))
+    }
+
+    static func startReceive(handle: WidgetDriverHandle) -> UInt64 {
+        widgetDriverHandleRecvFn(handle.uniffiCloneHandle())
+    }
+
+    static func startSend(handle: WidgetDriverHandle, messageBuffer: RustBuffer) -> UInt64 {
+        widgetDriverHandleSendFn(handle.uniffiCloneHandle(), messageBuffer)
+    }
+
+    static func pollVoid(handle: UInt64, callbackData: UInt64) {
+        rustFuturePollVoidFn(handle, elementCallRustFutureCallback, callbackData)
+    }
+
+    static func cancelVoid(handle: UInt64) {
+        rustFutureCancelVoidFn(handle)
+    }
+
+    static func freeVoid(handle: UInt64) {
+        rustFutureFreeVoidFn(handle)
+    }
+
+    static func completeVoid(handle: UInt64, status: inout RustCallStatus) {
+        rustFutureCompleteVoidFn(handle, &status)
+    }
+
+    static func pollRustBuffer(handle: UInt64, callbackData: UInt64) {
+        rustFuturePollRustBufferFn(handle, elementCallRustFutureCallback, callbackData)
+    }
+
+    static func cancelRustBuffer(handle: UInt64) {
+        rustFutureCancelRustBufferFn(handle)
+    }
+
+    static func freeRustBuffer(handle: UInt64) {
+        rustFutureFreeRustBufferFn(handle)
+    }
+
+    static func completeRustBuffer(handle: UInt64, status: inout RustCallStatus) -> RustBuffer {
+        rustFutureCompleteRustBufferFn(handle, &status)
+    }
+
+    static func pollInt8(handle: UInt64, callbackData: UInt64) {
+        rustFuturePollInt8Fn(handle, elementCallRustFutureCallback, callbackData)
+    }
+
+    static func cancelInt8(handle: UInt64) {
+        rustFutureCancelInt8Fn(handle)
+    }
+
+    static func freeInt8(handle: UInt64) {
+        rustFutureFreeInt8Fn(handle)
+    }
+
+    static func completeInt8(handle: UInt64, status: inout RustCallStatus) -> Int8 {
+        rustFutureCompleteInt8Fn(handle, &status)
+    }
+
+    static func makeRustBuffer(from bytes: ForeignBytes, status: inout RustCallStatus) -> RustBuffer {
+        rustBufferFromBytesFn(bytes, &status)
+    }
+
+    static func freeRustBuffer(_ buffer: RustBuffer, status: inout RustCallStatus) {
+        rustBufferFreeFn(buffer, &status)
+    }
+}
+
 private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDriverRuntimeProtocol, @unchecked Sendable {
     private enum FutureKind {
         case run
@@ -727,33 +853,33 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
         func poll(handle: UInt64, callbackData: UInt64) {
             switch self {
             case .run:
-                ffi_matrix_sdk_ffi_rust_future_poll_void(handle, elementCallRustFutureCallback, callbackData)
+                MatrixElementCallWidgetDriverFFIBridge.pollVoid(handle: handle, callbackData: callbackData)
             case .receive:
-                ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer(handle, elementCallRustFutureCallback, callbackData)
+                MatrixElementCallWidgetDriverFFIBridge.pollRustBuffer(handle: handle, callbackData: callbackData)
             case .send:
-                ffi_matrix_sdk_ffi_rust_future_poll_i8(handle, elementCallRustFutureCallback, callbackData)
+                MatrixElementCallWidgetDriverFFIBridge.pollInt8(handle: handle, callbackData: callbackData)
             }
         }
 
         func cancel(handle: UInt64) {
             switch self {
             case .run:
-                ffi_matrix_sdk_ffi_rust_future_cancel_void(handle)
+                MatrixElementCallWidgetDriverFFIBridge.cancelVoid(handle: handle)
             case .receive:
-                ffi_matrix_sdk_ffi_rust_future_cancel_rust_buffer(handle)
+                MatrixElementCallWidgetDriverFFIBridge.cancelRustBuffer(handle: handle)
             case .send:
-                ffi_matrix_sdk_ffi_rust_future_cancel_i8(handle)
+                MatrixElementCallWidgetDriverFFIBridge.cancelInt8(handle: handle)
             }
         }
 
         func free(handle: UInt64) {
             switch self {
             case .run:
-                ffi_matrix_sdk_ffi_rust_future_free_void(handle)
+                MatrixElementCallWidgetDriverFFIBridge.freeVoid(handle: handle)
             case .receive:
-                ffi_matrix_sdk_ffi_rust_future_free_rust_buffer(handle)
+                MatrixElementCallWidgetDriverFFIBridge.freeRustBuffer(handle: handle)
             case .send:
-                ffi_matrix_sdk_ffi_rust_future_free_i8(handle)
+                MatrixElementCallWidgetDriverFFIBridge.freeInt8(handle: handle)
             }
         }
     }
@@ -773,7 +899,7 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
         self.capabilitiesProvider = capabilitiesProvider
 
         // The generated wrappers do this immediately before creating each Rust future.
-        uniffiEnsureMatrixSdkFfiInitialized()
+        MatrixElementCallWidgetDriverFFIBridge.ensureInitialized()
     }
 
     deinit {
@@ -783,9 +909,9 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
     func run() async {
         guard beginFutureCreation() else { return }
 
-        let futureHandle = uniffi_matrix_sdk_ffi_fn_method_widgetdriver_run(driver.uniffiCloneHandle(),
-                                                                            FfiConverterTypeRoom_lower(room),
-                                                                            FfiConverterCallbackInterfaceWidgetCapabilitiesProvider_lower(capabilitiesProvider))
+        let futureHandle = MatrixElementCallWidgetDriverFFIBridge.startRun(driver: driver,
+                                                                           room: room,
+                                                                           capabilitiesProvider: capabilitiesProvider)
         guard let token = futureRegistry.register(futureHandle, operations: FutureKind.run.operations),
               await futureRegistry.waitUntilReady(token) else {
             return
@@ -793,7 +919,7 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
 
         guard let status = futureRegistry.complete(token, operation: { pendingFuture in
             var status = Self.emptyCallStatus
-            ffi_matrix_sdk_ffi_rust_future_complete_void(pendingFuture.handle, &status)
+            MatrixElementCallWidgetDriverFFIBridge.completeVoid(handle: pendingFuture.handle, status: &status)
             return status
         }) else {
             return
@@ -804,7 +930,7 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
     func receive() async -> String? {
         guard beginFutureCreation() else { return nil }
 
-        let futureHandle = uniffi_matrix_sdk_ffi_fn_method_widgetdriverhandle_recv(handle.uniffiCloneHandle())
+        let futureHandle = MatrixElementCallWidgetDriverFFIBridge.startReceive(handle: handle)
         guard let token = futureRegistry.register(futureHandle, operations: FutureKind.receive.operations),
               await futureRegistry.waitUntilReady(token) else {
             return nil
@@ -812,7 +938,7 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
 
         guard let completion = futureRegistry.complete(token, operation: { pendingFuture in
             var status = Self.emptyCallStatus
-            let buffer = ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer(pendingFuture.handle, &status)
+            let buffer = MatrixElementCallWidgetDriverFFIBridge.completeRustBuffer(handle: pendingFuture.handle, status: &status)
             return (buffer, status)
         }) else {
             return nil
@@ -828,7 +954,7 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
     func send(message: String) async -> Bool {
         guard beginFutureCreation(), let messageBuffer = encode(message) else { return false }
 
-        let futureHandle = uniffi_matrix_sdk_ffi_fn_method_widgetdriverhandle_send(handle.uniffiCloneHandle(), messageBuffer)
+        let futureHandle = MatrixElementCallWidgetDriverFFIBridge.startSend(handle: handle, messageBuffer: messageBuffer)
         guard let token = futureRegistry.register(futureHandle, operations: FutureKind.send.operations),
               await futureRegistry.waitUntilReady(token) else {
             return false
@@ -836,7 +962,7 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
 
         guard let completion = futureRegistry.complete(token, operation: { pendingFuture in
             var status = Self.emptyCallStatus
-            let result = ffi_matrix_sdk_ffi_rust_future_complete_i8(pendingFuture.handle, &status)
+            let result = MatrixElementCallWidgetDriverFFIBridge.completeInt8(handle: pendingFuture.handle, status: &status)
             return (result, status)
         }) else {
             return false
@@ -853,9 +979,9 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
     }
 
     private func check(_ status: RustCallStatus, operation: String) -> Bool {
-        guard status.code == 0 else {
+        guard status.code == MatrixElementCallWidgetDriverFFIBridge.callSuccessStatusCode else {
             release(status.errorBuf)
-            if status.code != 3 {
+            if status.code != MatrixElementCallWidgetDriverFFIBridge.callCancelledStatusCode {
                 MXLog.error("Element Call SDK runtime \(operation) failed with status \(status.code)")
             }
             return false
@@ -872,7 +998,8 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
 
         var status = Self.emptyCallStatus
         let buffer = bytes.withUnsafeBufferPointer { bytes in
-            ffi_matrix_sdk_ffi_rustbuffer_from_bytes(.init(len: Int32(bytes.count), data: bytes.baseAddress), &status)
+            MatrixElementCallWidgetDriverFFIBridge.makeRustBuffer(from: .init(len: Int32(bytes.count), data: bytes.baseAddress),
+                                                                  status: &status)
         }
         guard check(status, operation: "message encoding") else {
             release(buffer)
@@ -921,14 +1048,14 @@ private final class MatrixElementCallWidgetDriverRuntime: ElementCallWidgetDrive
     private func release(_ buffer: RustBuffer) {
         guard buffer.data != nil || buffer.capacity > 0 else { return }
         var status = Self.emptyCallStatus
-        ffi_matrix_sdk_ffi_rustbuffer_free(buffer, &status)
-        if status.code != 0 {
+        MatrixElementCallWidgetDriverFFIBridge.freeRustBuffer(buffer, status: &status)
+        if status.code != MatrixElementCallWidgetDriverFFIBridge.callSuccessStatusCode {
             MXLog.error("Failed releasing an Element Call SDK buffer with status \(status.code)")
         }
     }
 
     private static var emptyCallStatus: RustCallStatus {
-        .init(code: 0, errorBuf: .init(capacity: 0, len: 0, data: nil))
+        .init(code: MatrixElementCallWidgetDriverFFIBridge.callSuccessStatusCode, errorBuf: .init(capacity: 0, len: 0, data: nil))
     }
 }
 

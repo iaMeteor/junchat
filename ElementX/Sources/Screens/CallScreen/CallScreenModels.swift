@@ -40,6 +40,7 @@ enum CallScreenViewAction {
     case navigateBack
     case pictureInPictureWillStop
     case endCall
+    case webContentProcessTerminated
     case mediaCapturePermissionGranted
     case outputDeviceSelected(deviceID: String)
     case widgetAction(message: String)
