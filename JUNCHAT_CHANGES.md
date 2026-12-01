@@ -9,6 +9,12 @@ JunChat fork release notes are recorded here. Upstream history remains in `CHANG
 - Batches diagnostic uploads with short-lived authorization reuse, retry backoff, and explicit indexing receipts. Chat content, media, and credentials are excluded from the call event schema.
 - Requires the verified shared Element Call candidate from `1c9ccd6ddac5468d24d375b56693ed043f9f181e` and the independent diagnostics-v2 rollout. Physical call acceptance and actual store status are recorded separately from local build results.
 
+### Build 59 (2026-12-01)
+
+- Hardens account self-disable URL routing, call WebView lifecycle and 1:1 outgoing call timeouts, group call overlay dismissal, lockscreen CallKit activation, and call diagnostics upload safety.
+- Hardens observed read-receipt serialization, NSE server-snapshot badge reconciliation, privacy mode media/forward gates and indicator parsing, room membership rollback, App Lock state transitions, and privacy manifest disclosures.
+- Embeds the verified shared Element Call candidate `0.19.3-junchat.21ad4d6afe81` (`21ad4d6afe813165810684414f0c9408661f57b3`).
+
 ## 2.0.0 (2026-09-05)
 
 - Keeps the outgoing waiting tone stopped after the call connects.
