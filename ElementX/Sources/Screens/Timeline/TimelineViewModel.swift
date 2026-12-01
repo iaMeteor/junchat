@@ -51,7 +51,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private var sendMessageTasks = [UUID: Task<Void, Never>]()
     private var prepareMessageForwardingTask: Task<Void, Never>?
     private var prepareDirectMessageForwardingTask: Task<Void, Never>?
-    private var redactMessagesTask: Task<Void, Never>?
+    private var pendingDirectForwardItemID: TimelineItemIdentifier?
+    private var pendingMessageSelectionForward = false
     private var mediaTapTask: Task<Void, Never>?
     private var mediaTapRequestID: UUID?
     private var messageForwardingPreparationGeneration = 0
@@ -89,7 +90,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         forwardingItemPreparer = TimelineForwardingItemPreparer(roomID: roomProxy.id,
                                                                 timelineController: timelineController)
         renderedProviderGeneration = timelineController.timelineItemsProviderGeneration
-        renderedTimelineItemsGeneration = timelineController.timelineItemsGeneration
+        renderedTimelineItemsGeneration = timelineController.settledTimelineItemsGeneration
 
         let voiceMessageRecorder = VoiceMessageRecorder(audioRecorder: AudioRecorder(), mediaPlayerProvider: mediaPlayerProvider)
 
@@ -120,7 +121,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
                                                        timelineState: TimelineState(focussedEvent: focussedEventID.map { .init(eventID: $0, appearance: .immediate) }),
                                                        ownUserID: roomProxy.ownUserID,
                                                        hideTimelineMedia: hideTimelineMedia,
-                                                       isEmergencyPrivacyModeEnabled: appSettings.junchatEmergencyPrivacyModeEnabled,
                                                        isViewSourceEnabled: appSettings.viewSourceEnabled,
                                                        areThreadsEnabled: appSettings.threadsEnabled,
                                                        linkPreviewsEnabled: appSettings.linkPreviewsEnabled,
@@ -174,7 +174,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     isolated deinit {
         prepareMessageForwardingTask?.cancel()
         prepareDirectMessageForwardingTask?.cancel()
-        redactMessagesTask?.cancel()
         mediaTapTask?.cancel()
         forwardingItemPreparer.cancel(preparationOwnerID: directMessageForwardingPreparationOwnerID)
         for task in sendMessageTasks.values {
@@ -625,8 +624,10 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             timelineItemsGeneration != renderedTimelineItemsGeneration {
             cancelMediaTap()
         }
+        let queuedDirectForwardItemID = pendingDirectForwardItemID
+        let shouldForwardSelection = pendingMessageSelectionForward
         cancelDirectMessageForwardingPreparation(releasingProviderLease: true)
-        if prepareMessageForwardingTask != nil {
+        if prepareMessageForwardingTask != nil || pendingMessageSelectionForward {
             cancelMessageForwardingPreparation()
         }
         if providerGeneration == renderedProviderGeneration {
@@ -639,6 +640,15 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             renderedTimelineItemsGeneration = timelineItemsGeneration
         }
         buildTimelineViews(timelineItems: updatedItems, isSwitchingTimelines: isSwitchingTimelines)
+
+        if providerGeneration == renderedProviderGeneration {
+            if shouldForwardSelection, state.messageSelectionState.isActive {
+                forwardMessageSelection()
+            } else if let queuedDirectForwardItemID,
+                      forwardableTimelineItem(withExactIdentifier: queuedDirectForwardItemID) != nil {
+                forwardMessage(itemID: queuedDirectForwardItemID)
+            }
+        }
 
         if !updatedItems.isEmpty {
             analyticsService.signpost.finishTransaction(.openRoom)
@@ -670,10 +680,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
         appSettings.$threadsEnabled
             .weakAssign(to: \.state.areThreadsEnabled, on: self)
-            .store(in: &cancellables)
-
-        appSettings.$junchatEmergencyPrivacyModeEnabled
-            .weakAssign(to: \.state.isEmergencyPrivacyModeEnabled, on: self)
             .store(in: &cancellables)
 
         userSession.clientProxy.timelineMediaVisibilityPublisher
@@ -849,13 +855,27 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         setMessageSelectionState(.init())
 
         let timelineController = timelineController
-        redactMessagesTask = Task { [weak self] in
+        let userIndicatorController = userIndicatorController
+        let idsToRedact = Array(selectedIDs)
+        // Detach bulk redaction from the view model lifecycle so navigating away from the room
+        // does not silently cancel in-flight deletions or drop failure notifications.
+        Task { @MainActor in
             defer { timelineController.releaseProviderLease(providerLease) }
-            let result = await timelineController.redact(Array(selectedIDs), using: providerLease)
-            guard !Task.isCancelled, let self else { return }
-            redactMessagesTask = nil
-            if case .failure = result {
-                displayErrorToast(L10n.commonFailed)
+            let result = await timelineController.redact(idsToRedact, using: providerLease)
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .success:
+                break
+            case .failure(.partialRedactionFailure(let failedCount, let totalCount)):
+                userIndicatorController.submitIndicator(UserIndicator(id: Constants.toastErrorID,
+                                                                      type: .toast,
+                                                                      title: UntranslatedL10n.screenRoomMessageSelectionDeletePartialFailure(failedCount, totalCount),
+                                                                      iconName: "xmark"))
+            case .failure:
+                userIndicatorController.submitIndicator(UserIndicator(id: Constants.toastErrorID,
+                                                                      type: .toast,
+                                                                      title: L10n.commonFailed,
+                                                                      iconName: "xmark"))
             }
         }
     }
@@ -865,6 +885,12 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
         let selectionState = state.messageSelectionState
         guard selectionState.canForwardSelectedMessages else {
+            return
+        }
+        if timelineController.activeProviderGeneration == renderedProviderGeneration,
+           timelineController.timelineItemsProviderGeneration == renderedProviderGeneration,
+           timelineController.isTimelineItemsBuildInProgress {
+            pendingMessageSelectionForward = true
             return
         }
         let selectedIDs = selectionState.selectedIDs
@@ -902,6 +928,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     private func cancelMessageForwardingPreparation() {
+        pendingMessageSelectionForward = false
         prepareMessageForwardingTask?.cancel()
         prepareMessageForwardingTask = nil
         messageForwardingPreparationGeneration &+= 1
@@ -1001,8 +1028,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     private func timelineItem(withExactIdentifier itemID: TimelineItemIdentifier) -> RoomTimelineItemProtocol? {
         guard renderedProviderGeneration == timelineController.timelineItemsProviderGeneration,
               renderedProviderGeneration == timelineController.activeProviderGeneration,
-              renderedTimelineItemsGeneration == timelineController.timelineItemsGeneration,
-              !timelineController.isTimelineItemsBuildInProgress,
+              renderedTimelineItemsGeneration == timelineController.settledTimelineItemsGeneration,
               let timelineItem = timelineController.timelineItems.firstUsingStableID(itemID),
               timelineItem.id == itemID else {
             return nil
@@ -1169,8 +1195,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             fatalError("This message should never be empty")
         }
 
-        actionsSubject.send(.composer(action: .clear))
-
         let command = slashCommand(message: message)
         let requiresPrivacyModeAuthority = switch mode {
         case .reply:
@@ -1181,8 +1205,11 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             false
         }
 
+        if !requiresPrivacyModeAuthority {
+            actionsSubject.send(.composer(action: .clear))
+        }
+
         let taskID = UUID()
-        let emergencyPrivacyModeEnabled = appSettings.junchatEmergencyPrivacyModeEnabled
         let privacyModeService = userSession.privacyModeService
         let clientProxy = userSession.clientProxy
         let roomID = timelineController.roomID
@@ -1193,8 +1220,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
         sendMessageTasks[taskID] = Task { [weak self] in
             if requiresPrivacyModeAuthority {
-                guard await PrivacyModeSendAuthorityGate.resolve(emergencyPrivacyModeEnabled: emergencyPrivacyModeEnabled,
-                                                                 privacyModeService: privacyModeService,
+                guard await PrivacyModeSendAuthorityGate.resolve(privacyModeService: privacyModeService,
                                                                  roomID: roomID,
                                                                  authorityTimeout: authorityTimeout) != nil else {
                     self?.sendMessageTasks[taskID] = nil
@@ -1205,6 +1231,11 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             guard !Task.isCancelled else {
                 self?.sendMessageTasks[taskID] = nil
                 return
+            }
+
+            if requiresPrivacyModeAuthority {
+                guard self != nil else { return }
+                actionsSubject.send(.composer(action: .clear))
             }
 
             await Self.sendCurrentMessage(message,
@@ -1444,6 +1475,12 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private func forwardMessage(itemID: TimelineItemIdentifier) {
         cancelDirectMessageForwardingPreparation(releasingProviderLease: false)
+        if timelineController.activeProviderGeneration == renderedProviderGeneration,
+           timelineController.timelineItemsProviderGeneration == renderedProviderGeneration,
+           timelineController.isTimelineItemsBuildInProgress {
+            pendingDirectForwardItemID = itemID
+            return
+        }
         let requestID = UUID()
         directMessageForwardingPreparationRequestID = requestID
         let preparationOwnerID = directMessageForwardingPreparationOwnerID
@@ -1473,6 +1510,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
     }
 
     private func cancelDirectMessageForwardingPreparation(releasingProviderLease: Bool) {
+        pendingDirectForwardItemID = nil
         prepareDirectMessageForwardingTask?.cancel()
         prepareDirectMessageForwardingTask = nil
         directMessageForwardingPreparationRequestID = nil

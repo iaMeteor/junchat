@@ -167,7 +167,6 @@ struct AppSettingsTests {
         settings.seenInvites = ["!invite:junchat.yyzs120.cn"]
         settings.hasDismissedChatBackupBanner = true
         settings.liveLocationSharingTimeoutDatesByRoomID = ["!room:junchat.yyzs120.cn": Date().addingTimeInterval(600)]
-        settings.junchatEmergencyPrivacyModeEnabled = true
 
         let ledger = MessageForwardingLedgerStore(userDefaults: userDefaults)
         let forwardingItem = MessageForwardingItem(id: .event(uniqueID: .init("$evt"), eventOrTransactionID: .eventID("$evt")),
@@ -187,7 +186,6 @@ struct AppSettingsTests {
         #expect(reloaded.seenInvites.isEmpty)
         #expect(!reloaded.hasDismissedChatBackupBanner)
         #expect(reloaded.liveLocationSharingTimeoutDatesByRoomID.isEmpty)
-        #expect(!reloaded.junchatEmergencyPrivacyModeEnabled)
         #expect(userDefaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(MessageForwardingLedgerStore.keyPrefix) }.isEmpty)
     }
 

@@ -585,6 +585,109 @@ struct MessageForwardingLedgerStoreTests {
         let suiteName = "MessageForwardingLedgerStoreTests.\(UUID().uuidString)"
         return try TestUserDefaults(suiteName: suiteName)
     }
+
+    @Test
+    func expiredEntriesArePrunedAfterTimeToLiveAndFreeCapacity() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let clock = LedgerTestClock(now: Date(timeIntervalSince1970: 1000))
+        let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults,
+                                                 maximumEntryCount: 1,
+                                                 entryTimeToLive: 60) { clock.now }
+        let owner = MessageForwardingLedgerOwner()
+        let firstItem = makeItem(eventID: "$expired-entry")
+        let nextItem = makeItem(eventID: "$next-entry")
+
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!dest:example.org",
+                                        items: [firstItem]) == .stored)
+        #expect(store.setState(.unknown,
+                               owner: owner,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!dest:example.org",
+                               item: firstItem) == .stored)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!dest:example.org",
+                                        items: [nextItem]) == .capacityExceeded)
+
+        clock.advance(by: 61)
+
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!dest:example.org",
+                            item: firstItem) == nil)
+        #expect(store.reserveAdmissions(owner: owner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!dest:example.org",
+                                        items: [nextItem]) == .stored)
+    }
+
+    @Test
+    func previousLaunchEntriesAreEvictedFIFOWhenCapacityIsReached() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let clock = LedgerTestClock(now: Date(timeIntervalSince1970: 1000))
+        let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults,
+                                                 maximumEntryCount: 2,
+                                                 entryTimeToLive: 3600) { clock.now }
+        let previousOwner = MessageForwardingLedgerOwner(launchID: "previous-launch", reservationID: "prev")
+        let currentOwner = MessageForwardingLedgerOwner(launchID: "current-launch", reservationID: "curr")
+        let oldestItem = makeItem(eventID: "$oldest")
+        let newerItem = makeItem(eventID: "$newer")
+        let freshItem = makeItem(eventID: "$fresh")
+
+        #expect(store.reserveAdmissions(owner: previousOwner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!dest-1:example.org",
+                                        items: [oldestItem]) == .stored)
+        #expect(store.setState(.unknown,
+                               owner: previousOwner,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!dest-1:example.org",
+                               item: oldestItem) == .stored)
+        clock.advance(by: 10)
+        #expect(store.reserveAdmissions(owner: previousOwner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!dest-2:example.org",
+                                        items: [newerItem]) == .stored)
+        #expect(store.setState(.unknown,
+                               owner: previousOwner,
+                               accountID: "@alice:example.org",
+                               destinationRoomID: "!dest-2:example.org",
+                               item: newerItem) == .stored)
+
+        clock.advance(by: 10)
+        #expect(store.reserveAdmissions(owner: currentOwner,
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!dest-3:example.org",
+                                        items: [freshItem]) == .stored)
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!dest-1:example.org",
+                            item: oldestItem) == nil)
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!dest-2:example.org",
+                            item: newerItem) == .unknown)
+    }
+}
+
+private final class LedgerTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Date
+
+    var now: Date {
+        lock.withLock { current }
+    }
+
+    init(now: Date) {
+        current = now
+    }
+
+    func advance(by interval: TimeInterval) {
+        lock.withLock {
+            current = current.addingTimeInterval(interval)
+        }
+    }
 }
 
 private final class LedgerReservationRunner: @unchecked Sendable {

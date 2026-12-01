@@ -113,7 +113,6 @@ struct HomeScreenViewState: BindableState {
     var hideInviteAvatars = false
 
     var roomListActivityVisibility: RoomListActivityVisibility = .current
-    var isEmergencyPrivacyModeEnabled = false
 
     var reportRoomEnabled = false
 
@@ -258,7 +257,6 @@ struct HomeScreenRoom: Identifiable, Equatable {
 extension HomeScreenRoom {
     init(summary: RoomSummary,
          roomListActivityVisibility: RoomListActivityVisibility = .current,
-         hideLastMessage: Bool = false,
          seenInvites: Set<String> = []) {
         let roomID = summary.id
 
@@ -298,8 +296,8 @@ extension HomeScreenRoom {
                   isHighlighted: isHighlighted,
                   isFavourite: summary.isFavourite,
                   timestamp: summary.lastMessageDate?.formattedMinimal(),
-                  lastMessage: hideLastMessage ? AttributedString("隐私保护已开启") : summary.lastMessage,
-                  lastMessageState: hideLastMessage ? nil : summary.homeScreenLastMessageState,
+                  lastMessage: summary.lastMessage,
+                  lastMessageState: summary.homeScreenLastMessageState,
                   avatar: summary.avatar,
                   canonicalAlias: summary.canonicalAlias,
                   isTombstoned: summary.isTombstoned)

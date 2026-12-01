@@ -136,12 +136,11 @@ enum PrivacyModeSendAuthorityGate {
 
     static let defaultTimeout: Duration = .seconds(1)
 
-    static func resolve(emergencyPrivacyModeEnabled: Bool = false,
-                        privacyModeService: PrivacyModeServiceProtocol,
+    static func resolve(privacyModeService: PrivacyModeServiceProtocol,
                         roomID: String,
                         authorityTimeout: Duration = defaultTimeout) async -> Bool? {
         if let cachedValue = await privacyModeService.cachedValue(roomID: roomID) {
-            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || cachedValue
+            return Task.isCancelled ? nil : cachedValue
         }
 
         guard !Task.isCancelled else {
@@ -174,13 +173,13 @@ enum PrivacyModeSendAuthorityGate {
                 return try await group.next() ?? false
             }
 
-            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || enabled
+            return Task.isCancelled ? nil : enabled
         } catch ResolutionError.timedOut {
             guard !Task.isCancelled else {
                 return nil
             }
             let cachedValue = await privacyModeService.cachedValue(roomID: roomID) ?? false
-            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || cachedValue
+            return Task.isCancelled ? nil : cachedValue
         } catch {
             return nil
         }

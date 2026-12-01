@@ -119,7 +119,6 @@ struct TimelineViewState: BindableState {
     var canCurrentUserBan = false
 
     var hideTimelineMedia: Bool
-    var isEmergencyPrivacyModeEnabled = false
     var messageSelectionState = TimelineMessageSelectionState()
 
     var isViewSourceEnabled: Bool

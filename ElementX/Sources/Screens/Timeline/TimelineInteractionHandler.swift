@@ -106,12 +106,15 @@ class TimelineInteractionHandler {
         
         switch action {
         case .copy:
-            guard let messageTimelineItem = timelineItem as? EventBasedMessageTimelineItemProtocol else { return }
+            guard !eventTimelineItem.properties.isPrivacyControlled,
+                  let messageTimelineItem = timelineItem as? EventBasedMessageTimelineItemProtocol else { return }
             UIPasteboard.general.string = messageTimelineItem.body
         case .copyLink(let url):
+            guard !eventTimelineItem.properties.isPrivacyControlled else { return }
             UIPasteboard.general.url = url
         case .copyCaption:
-            guard let messageTimelineItem = timelineItem as? EventBasedMessageTimelineItemProtocol,
+            guard !eventTimelineItem.properties.isPrivacyControlled,
+                  let messageTimelineItem = timelineItem as? EventBasedMessageTimelineItemProtocol,
                   let caption = messageTimelineItem.mediaCaption else {
                 return
             }
@@ -166,6 +169,7 @@ class TimelineInteractionHandler {
         case .replyInThread:
             actionsSubject.send(.displayThread(itemID: eventTimelineItem.id))
         case .forward(let itemID):
+            guard eventTimelineItem.isForwardable else { return }
             actionsSubject.send(.displayMessageForwarding(itemID: itemID))
         case .viewSource:
             let debugInfo = timelineController.debugInfo(for: eventTimelineItem.id)

@@ -37,8 +37,23 @@ class MockTimelineController: TimelineControllerProtocol {
 
     var timelineItems: [RoomTimelineItemProtocol] = RoomTimelineItemFixtures.default
     var timelineItemsProviderGeneration: UInt = 0
-    var timelineItemsGeneration: UInt = 0
-    var isTimelineItemsBuildInProgress = false
+    var timelineItemsGeneration: UInt = 0 {
+        didSet {
+            if !isTimelineItemsBuildInProgress {
+                settledTimelineItemsGeneration = timelineItemsGeneration
+            }
+        }
+    }
+
+    var settledTimelineItemsGeneration: UInt = 0
+    var isTimelineItemsBuildInProgress = false {
+        didSet {
+            if !isTimelineItemsBuildInProgress {
+                settledTimelineItemsGeneration = timelineItemsGeneration
+            }
+        }
+    }
+
     var activeProviderGeneration: UInt = 0
     var timelineItemsTimestamp: [TimelineItemIdentifier: Date] = [:]
 
@@ -101,7 +116,6 @@ class MockTimelineController: TimelineControllerProtocol {
 
     func acquireProviderLease() -> TimelineProviderLease? {
         guard !isProviderMutationLocked,
-              !isTimelineItemsBuildInProgress,
               timelineItemsProviderGeneration == activeProviderGeneration else { return nil }
         providerMutationGeneration &+= 1
         isProviderMutationLocked = true
@@ -171,11 +185,15 @@ class MockTimelineController: TimelineControllerProtocol {
     }
 
     func isProviderLeaseValid(_ lease: TimelineProviderLease) -> Bool {
-        isProviderMutationLocked &&
-            activeProviderLease == lease &&
-            lease.providerGeneration == activeProviderGeneration &&
+        ownsProviderLease(lease) &&
             lease.timelineItemsGeneration == timelineItemsGeneration &&
             !isTimelineItemsBuildInProgress
+    }
+
+    private func ownsProviderLease(_ lease: TimelineProviderLease) -> Bool {
+        isProviderMutationLocked &&
+            activeProviderLease == lease &&
+            lease.providerGeneration == activeProviderGeneration
     }
 
     func toggleReaction(_ reaction: String, to eventID: TimelineItemIdentifier.EventOrTransactionID) async {
@@ -208,12 +226,14 @@ class MockTimelineController: TimelineControllerProtocol {
 
     func redact(_ eventOrTransactionIDs: [TimelineItemIdentifier.EventOrTransactionID],
                 using providerLease: TimelineProviderLease) async -> Result<Void, TimelineControllerError> {
-        guard isProviderLeaseValid(providerLease) else {
+        guard ownsProviderLease(providerLease) else {
             return .failure(.providerMutationInvalidated)
         }
+        var failedCount = 0
+        var firstError: TimelineControllerError?
 
         for eventOrTransactionID in eventOrTransactionIDs {
-            guard !Task.isCancelled, isProviderLeaseValid(providerLease) else {
+            guard !Task.isCancelled, ownsProviderLease(providerLease) else {
                 return .failure(.providerMutationInvalidated)
             }
 
@@ -225,8 +245,18 @@ class MockTimelineController: TimelineControllerProtocol {
             let result = await timelineProxy.redact(eventOrTransactionID, reason: nil)
             recordRedaction(eventOrTransactionID)
             if case .failure(let error) = result {
-                return .failure(.timelineProxyError(error))
+                failedCount += 1
+                if firstError == nil {
+                    firstError = .timelineProxyError(error)
+                }
             }
+        }
+
+        if failedCount > 0 {
+            if failedCount < eventOrTransactionIDs.count {
+                return .failure(.partialRedactionFailure(failedCount: failedCount, totalCount: eventOrTransactionIDs.count))
+            }
+            return .failure(firstError ?? .generic)
         }
 
         return .success(())

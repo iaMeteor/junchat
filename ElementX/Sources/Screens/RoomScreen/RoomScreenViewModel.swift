@@ -23,7 +23,6 @@ class RoomScreenViewModel: RoomScreenViewModelType, RoomScreenViewModelProtocol 
     private let userIndicatorController: UserIndicatorControllerProtocol
     private let mediaPreviewForwardingHandoff: TimelineMediaPreviewForwardingHandoff
     private var mediaPreviewCancellable: AnyCancellable?
-    private var privacyModeServiceValue = false
     private var privacyModeOperationGeneration = 0
     private var privacyModeOperationTask: Task<Void, Never>?
     private let elementCallService: ElementCallServiceProtocol?
@@ -198,14 +197,6 @@ class RoomScreenViewModel: RoomScreenViewModelType, RoomScreenViewModelProtocol 
             .sink { [weak self] timeoutDatesByRoomID in
                 guard let self else { return }
                 state.isSharingLiveLocation = timeoutDatesByRoomID.keys.contains(roomProxy.id)
-            }
-            .store(in: &cancellables)
-
-        appSettings.$junchatEmergencyPrivacyModeEnabled
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] emergencyPrivacyModeEnabled in
-                guard let self else { return }
-                state.isPrivacyModeEnabled = emergencyPrivacyModeEnabled || privacyModeServiceValue
             }
             .store(in: &cancellables)
 
@@ -416,8 +407,7 @@ class RoomScreenViewModel: RoomScreenViewModelType, RoomScreenViewModelProtocol 
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard generation == self.privacyModeOperationGeneration else { return }
-                    self.privacyModeServiceValue = enabled
-                    self.state.isPrivacyModeEnabled = self.appSettings.junchatEmergencyPrivacyModeEnabled || enabled
+                    self.state.isPrivacyModeEnabled = enabled
                 }
             case .failure:
                 guard !Task.isCancelled else { return }
@@ -444,8 +434,7 @@ class RoomScreenViewModel: RoomScreenViewModelType, RoomScreenViewModelProtocol 
             guard let enabled, !Task.isCancelled else { return }
             await MainActor.run {
                 guard generation == self.privacyModeOperationGeneration else { return }
-                self.privacyModeServiceValue = enabled
-                self.state.isPrivacyModeEnabled = self.appSettings.junchatEmergencyPrivacyModeEnabled || enabled
+                self.state.isPrivacyModeEnabled = enabled
             }
         }
     }

@@ -285,7 +285,6 @@ final class AppSettings {
         case callRingtoneSoundName
         case messageNotificationSoundName
         case junchatPrivacyModeRoomIDs
-        case junchatEmergencyPrivacyModeEnabled
     }
 
     private static var suiteName: String = InfoPlistReader.main.appGroupIdentifier
@@ -319,8 +318,7 @@ final class AppSettings {
             .pusherProfileTag,
             .seenInvites,
             .hasDismissedChatBackupBanner,
-            .liveLocationSharingTimeoutDatesByRoomID,
-            .junchatEmergencyPrivacyModeEnabled
+            .liveLocationSharingTimeoutDatesByRoomID
         ]
         for key in sessionSpecificKeys {
             userDefaults.removeObject(forKey: key.rawValue)
@@ -485,9 +483,6 @@ final class AppSettings {
 
     @UserPreference(key: UserDefaultsKeys.junchatPrivacyModeRoomIDs, defaultValue: Set<String>(), storageType: .userDefaults(store))
     var junchatPrivacyModeRoomIDs: Set<String>
-
-    @UserPreference(key: UserDefaultsKeys.junchatEmergencyPrivacyModeEnabled, defaultValue: false, storageType: .userDefaults(store))
-    var junchatEmergencyPrivacyModeEnabled: Bool
 
     // MARK: - Security
 

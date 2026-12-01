@@ -79,7 +79,6 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
     private let stateMachine: StateMachine<State, Event>
 
     private var cancellables: Set<AnyCancellable> = []
-    private var unlockedWithEmergencyPrivacyPIN = false
     private var pendingDisableAccountForForceLogout = false
 
     /// Whether or not biometric unlock should be attempted instead of asking for a PIN.
@@ -210,10 +209,6 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
             case (_, .attemptingPINUnlock):
                 showUnlockScreen()
             case (_, .unlocked):
-                if !unlockedWithEmergencyPrivacyPIN {
-                    appSettings.junchatEmergencyPrivacyModeEnabled = false
-                }
-                unlockedWithEmergencyPrivacyPIN = false
                 actionsSubject.send(.unlockApp)
             case (_, .loggingOut):
                 let shouldDisableAccount = pendingDisableAccountForForceLogout
@@ -252,8 +247,6 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
             guard let self else { return }
             switch action {
             case .appUnlocked:
-                unlockedWithEmergencyPrivacyPIN = false
-                appSettings.junchatEmergencyPrivacyModeEnabled = false
                 stateMachine.tryEvent(.didUnlockWithPIN)
             case .emergencyAccountDisableRequested:
                 pendingDisableAccountForForceLogout = true

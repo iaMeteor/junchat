@@ -98,7 +98,7 @@ struct TimelineItemMenuActionProvider {
                 // to select some text and right click on Mac anyway so hide this one.
                 actions.append(.translate)
             }
-        } else if item.hasMediaCaption {
+        } else if item.hasMediaCaption, !item.properties.isPrivacyControlled {
             actions.append(.copyCaption)
         }
 
@@ -106,7 +106,9 @@ struct TimelineItemMenuActionProvider {
            let shareCard = JunchatShareCard.parse(body: textItem.body, links: textItem.links) {
             let currentPresentation = linkPresentationOverride
                 ?? JunchatLinkPresentation.encodedPresentation(in: textItem.content.formattedBodyHTMLString)
-            actions.append(.copyLink(shareCard.url))
+            if !item.properties.isPrivacyControlled {
+                actions.append(.copyLink(shareCard.url))
+            }
             actions.append(.setLinkPresentation(currentPresentation == .card ? .text : .card))
         }
 
@@ -135,8 +137,10 @@ struct TimelineItemMenuActionProvider {
             actions = actions.filter(\.canAppearInPinnedEventsTimeline)
             secondaryActions = secondaryActions.filter(\.canAppearInPinnedEventsTimeline)
         case .media:
-            actions.append(.share)
-            actions.append(.save)
+            if !item.properties.isPrivacyControlled {
+                actions.append(.share)
+                actions.append(.save)
+            }
             actions = actions.filter(\.canAppearInMediaDetails)
             secondaryActions = secondaryActions.filter(\.canAppearInMediaDetails)
         case .live, .detached, .thread:

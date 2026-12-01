@@ -90,10 +90,12 @@ class TimelineMediaPreviewViewModel: TimelineMediaPreviewViewModelType {
                 state.previewControllerDriver.send(.dismissDetailsSheet)
                 actionsSubject.send(.viewInRoomTimeline(item.timelineItem.id))
             case .save:
+                guard !item.timelineItem.properties.isPrivacyControlled else { return }
                 Task { await saveCurrentItem() }
             case .redact:
                 state.bindings.redactConfirmationItem = item
             case .forward(let itemID):
+                guard item.timelineItem.isForwardable else { return }
                 forwardItem(itemID: itemID)
             default:
                 MXLog.error("Received unexpected action: \(action)")
@@ -201,7 +203,9 @@ class TimelineMediaPreviewViewModel: TimelineMediaPreviewViewModelType {
     }
     
     private func saveCurrentItem() async {
-        guard case let .media(mediaItem) = state.currentItem, let fileURL = mediaItem.fileHandle?.url else {
+        guard case let .media(mediaItem) = state.currentItem,
+              !mediaItem.timelineItem.properties.isPrivacyControlled,
+              let fileURL = mediaItem.fileHandle?.url else {
             MXLog.error("Unable to save an item without a URL, the button shouldn't be visible.")
             return
         }

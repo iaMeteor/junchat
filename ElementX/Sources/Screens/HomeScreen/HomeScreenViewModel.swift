@@ -169,15 +169,6 @@ class HomeScreenViewModel: HomeScreenViewModelType, HomeScreenViewModelProtocol 
 
         setupRoomListSubscriptions()
 
-        appSettings.$junchatEmergencyPrivacyModeEnabled
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] enabled in
-                guard let self else { return }
-                state.isEmergencyPrivacyModeEnabled = enabled
-                updateRooms()
-            }
-            .store(in: &cancellables)
-
         updateRooms()
     }
 
@@ -434,7 +425,6 @@ class HomeScreenViewModel: HomeScreenViewModelType, HomeScreenViewModelProtocol 
         for summary in roomSummaryProvider.roomListPublisher.value {
             let room = HomeScreenRoom(summary: summary,
                                       roomListActivityVisibility: appSettings.roomListActivityVisibility,
-                                      hideLastMessage: appSettings.junchatEmergencyPrivacyModeEnabled,
                                       seenInvites: seenInvites)
             rooms.append(room)
         }

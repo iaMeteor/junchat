@@ -15,93 +15,65 @@ struct TimelineView: View {
     @State private var dragOver = false
 
     var body: some View {
-        ZStack {
-            TimelineViewRepresentable()
-                .opacity(timelineContext.viewState.isEmergencyPrivacyModeEnabled ? 0 : 1)
-
-            if timelineContext.viewState.isEmergencyPrivacyModeEnabled {
-                emergencyPrivacyModePlaceholder
+        TimelineViewRepresentable()
+            .id(timelineContext.viewState.roomID)
+            // It is tempting to inject these environment values last to avoid also injecting them into the sheets,
+            // and that approach works great on iOS. But it doesn't work on macOS (as of 15.5) where the app goes 💥
+            .environmentObject(timelineContext)
+            .environment(\.timelineContext, timelineContext)
+            .environment(\.focussedEventID, timelineContext.viewState.timelineState.focussedEvent?.eventID)
+            .alert(item: $timelineContext.alertInfo)
+            .sheet(item: $timelineContext.manageMemberViewModel) {
+                ManageRoomMemberSheetView(context: $0.context)
             }
-        }
-        .id(timelineContext.viewState.roomID)
-        // It is tempting to inject these environment values last to avoid also injecting them into the sheets,
-        // and that approach works great on iOS. But it doesn't work on macOS (as of 15.5) where the app goes 💥
-        .environmentObject(timelineContext)
-        .environment(\.timelineContext, timelineContext)
-        .environment(\.focussedEventID, timelineContext.viewState.timelineState.focussedEvent?.eventID)
-        .alert(item: $timelineContext.alertInfo)
-        .sheet(item: $timelineContext.manageMemberViewModel) {
-            ManageRoomMemberSheetView(context: $0.context)
-        }
-        .sheet(item: $timelineContext.debugInfo) { TimelineItemDebugView(info: $0) }
-        .sheet(item: $timelineContext.actionMenuInfo) { info in
-            let actions = TimelineItemMenuActionProvider(timelineItem: info.item,
-                                                         canCurrentUserSendMessage: timelineContext.viewState.canCurrentUserSendMessage,
-                                                         canCurrentUserRedactSelf: timelineContext.viewState.canCurrentUserRedactSelf,
-                                                         canCurrentUserRedactOthers: timelineContext.viewState.canCurrentUserRedactOthers,
-                                                         canCurrentUserPin: timelineContext.viewState.canCurrentUserPin,
-                                                         pinnedEventIDs: timelineContext.viewState.pinnedEventIDs,
-                                                         isDM: timelineContext.viewState.isDirectOneToOneRoom,
-                                                         isViewSourceEnabled: timelineContext.viewState.isViewSourceEnabled,
-                                                         areThreadsEnabled: timelineContext.viewState.areThreadsEnabled,
-                                                         timelineKind: timelineContext.viewState.timelineKind,
-                                                         emojiProvider: timelineContext.viewState.emojiProvider,
-                                                         linkPresentationOverride: timelineContext.viewState.linkPresentationOverrides[info.item.id])
-                .makeActions()
-            if let actions {
-                TimelineItemMenu(item: info.item, actions: actions)
+            .sheet(item: $timelineContext.debugInfo) { TimelineItemDebugView(info: $0) }
+            .sheet(item: $timelineContext.actionMenuInfo) { info in
+                let actions = TimelineItemMenuActionProvider(timelineItem: info.item,
+                                                             canCurrentUserSendMessage: timelineContext.viewState.canCurrentUserSendMessage,
+                                                             canCurrentUserRedactSelf: timelineContext.viewState.canCurrentUserRedactSelf,
+                                                             canCurrentUserRedactOthers: timelineContext.viewState.canCurrentUserRedactOthers,
+                                                             canCurrentUserPin: timelineContext.viewState.canCurrentUserPin,
+                                                             pinnedEventIDs: timelineContext.viewState.pinnedEventIDs,
+                                                             isDM: timelineContext.viewState.isDirectOneToOneRoom,
+                                                             isViewSourceEnabled: timelineContext.viewState.isViewSourceEnabled,
+                                                             areThreadsEnabled: timelineContext.viewState.areThreadsEnabled,
+                                                             timelineKind: timelineContext.viewState.timelineKind,
+                                                             emojiProvider: timelineContext.viewState.emojiProvider,
+                                                             linkPresentationOverride: timelineContext.viewState.linkPresentationOverrides[info.item.id])
+                    .makeActions()
+                if let actions {
+                    TimelineItemMenu(item: info.item, actions: actions)
+                        .environmentObject(timelineContext)
+                }
+            }
+            .sheet(item: $timelineContext.reactionSummaryInfo) {
+                ReactionsSummaryView(reactions: $0.reactions,
+                                     members: timelineContext.viewState.members,
+                                     mediaProvider: timelineContext.mediaProvider,
+                                     selectedReactionKey: $0.selectedKey)
+                    .edgesIgnoringSafeArea([.bottom])
+            }
+            .sheet(item: $timelineContext.readReceiptsSummaryInfo) {
+                ReadReceiptsSummaryView(orderedReadReceipts: $0.orderedReceipts)
                     .environmentObject(timelineContext)
             }
-        }
-        .sheet(item: $timelineContext.reactionSummaryInfo) {
-            ReactionsSummaryView(reactions: $0.reactions,
-                                 members: timelineContext.viewState.members,
-                                 mediaProvider: timelineContext.mediaProvider,
-                                 selectedReactionKey: $0.selectedKey)
-                .edgesIgnoringSafeArea([.bottom])
-        }
-        .sheet(item: $timelineContext.readReceiptsSummaryInfo) {
-            ReadReceiptsSummaryView(orderedReadReceipts: $0.orderedReceipts)
-                .environmentObject(timelineContext)
-        }
-        .translationPresentation(isPresented: $timelineContext.showTranslation, text: timelineContext.textToBeTranslated ?? "")
-        .onChange(of: timelineContext.showTranslation) { oldValue, newValue in
-            if oldValue, !newValue {
-                // clear texts after translation was dismissed
-                timelineContext.textToBeTranslated = nil
+            .translationPresentation(isPresented: $timelineContext.showTranslation, text: timelineContext.textToBeTranslated ?? "")
+            .onChange(of: timelineContext.showTranslation) { oldValue, newValue in
+                if oldValue, !newValue {
+                    // clear texts after translation was dismissed
+                    timelineContext.textToBeTranslated = nil
+                }
             }
-        }
-        .onDrop(of: ["public.item", "public.file-url"], isTargeted: $dragOver) { providers -> Bool in
-            let supportedProviders = providers.filter(\.isSupportedForPasteOrDrop)
+            .onDrop(of: ["public.item", "public.file-url"], isTargeted: $dragOver) { providers -> Bool in
+                let supportedProviders = providers.filter(\.isSupportedForPasteOrDrop)
 
-            guard !supportedProviders.isEmpty else {
-                return false
+                guard !supportedProviders.isEmpty else {
+                    return false
+                }
+
+                timelineContext.send(viewAction: .handlePasteOrDrop(providers: supportedProviders))
+                return true
             }
-
-            timelineContext.send(viewAction: .handlePasteOrDrop(providers: supportedProviders))
-            return true
-        }
-    }
-
-    private var emergencyPrivacyModePlaceholder: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "lock.shield")
-                .font(.system(size: 34, weight: .semibold))
-                .foregroundStyle(.compound.iconAccentPrimary)
-
-            Text("隐私保护已开启")
-                .font(.compound.bodyLGSemibold)
-                .foregroundStyle(.compound.textPrimary)
-
-            Text("当前会话内容已在本机隐藏，新发送的消息会自动销毁。")
-                .font(.compound.bodySM)
-                .foregroundStyle(.compound.textSecondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.compound.bgCanvasDefault)
-        .allowsHitTesting(false)
     }
 }
 
@@ -137,10 +109,9 @@ struct TimelineViewRepresentable: UIViewControllerRepresentable {
 
         /// Updates the specified table view's properties from the current view state.
         func update(tableViewController: TimelineTableViewController) {
-            let isTimelineContentVisible = !context.viewState.isEmergencyPrivacyModeEnabled
-            if tableViewController.isTimelineContentVisible != isTimelineContentVisible {
-                // Must come before focussedEvent and timelineItemsDictionary so hidden content cannot emit receipts.
-                tableViewController.isTimelineContentVisible = isTimelineContentVisible
+            if !tableViewController.isTimelineContentVisible {
+                // Must come before focussedEvent and timelineItemsDictionary so visible content can emit receipts.
+                tableViewController.isTimelineContentVisible = true
             }
             if tableViewController.isSwitchingTimelines != context.viewState.timelineState.isSwitchingTimelines {
                 // Must come before timelineItemsDictionary in order to disable animations.

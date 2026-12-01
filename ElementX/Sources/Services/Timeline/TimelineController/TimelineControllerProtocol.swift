@@ -37,6 +37,7 @@ enum TimelineControllerError: Error {
     case generic
     case eventNotFound
     case providerMutationInvalidated
+    case partialRedactionFailure(failedCount: Int, totalCount: Int)
     case timelineProxyError(TimelineProxyError)
 }
 
@@ -64,6 +65,7 @@ protocol TimelineControllerProtocol {
     var timelineItems: [RoomTimelineItemProtocol] { get }
     var timelineItemsProviderGeneration: UInt { get }
     var timelineItemsGeneration: UInt { get }
+    var settledTimelineItemsGeneration: UInt { get }
     var isTimelineItemsBuildInProgress: Bool { get }
     var activeProviderGeneration: UInt { get }
     

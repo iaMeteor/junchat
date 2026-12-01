@@ -28,7 +28,7 @@ extension EventBasedTimelineItemProtocol {
     }
 
     var isForwardable: Bool {
-        isRemoteMessage && !(self is PollRoomTimelineItem)
+        !properties.isPrivacyControlled && isRemoteMessage && !(self is PollRoomTimelineItem)
     }
 
     var isRemoteMessage: Bool {
@@ -89,7 +89,8 @@ extension EventBasedTimelineItemProtocol {
     }
 
     var isCopyable: Bool {
-        guard let messageBasedItem = self as? EventBasedMessageTimelineItemProtocol else {
+        guard !properties.isPrivacyControlled,
+              let messageBasedItem = self as? EventBasedMessageTimelineItemProtocol else {
             return false
         }
 

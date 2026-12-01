@@ -54,7 +54,7 @@ class TimelineController: TimelineControllerProtocol {
     private(set) var timelineItems = [RoomTimelineItemProtocol]()
     private(set) var timelineItemsProviderGeneration: UInt = 0
     private(set) var timelineItemsGeneration: UInt = 0
-    private var settledTimelineItemsGeneration: UInt = 0
+    private(set) var settledTimelineItemsGeneration: UInt = 0
 
     var isTimelineItemsBuildInProgress: Bool {
         timelineItemsGeneration != settledTimelineItemsGeneration
@@ -141,7 +141,6 @@ class TimelineController: TimelineControllerProtocol {
 
     func acquireProviderLease() -> TimelineProviderLease? {
         guard !isProviderMutationLocked,
-              !isTimelineItemsBuildInProgress,
               timelineItemsProviderGeneration == activeProviderGeneration else { return nil }
         providerMutationGeneration &+= 1
         isProviderMutationLocked = true
@@ -416,10 +415,12 @@ class TimelineController: TimelineControllerProtocol {
 
     func redact(_ eventOrTransactionIDs: [TimelineItemIdentifier.EventOrTransactionID],
                 using providerLease: TimelineProviderLease) async -> Result<Void, TimelineControllerError> {
-        guard isProviderLeaseValid(providerLease) else {
+        guard ownsProviderLease(providerLease) else {
             return .failure(.providerMutationInvalidated)
         }
         let timeline = activeTimeline
+        var failedCount = 0
+        var firstError: TimelineControllerError?
 
         for eventOrTransactionID in eventOrTransactionIDs {
             guard !Task.isCancelled, ownsProviderLease(providerLease) else {
@@ -427,9 +428,19 @@ class TimelineController: TimelineControllerProtocol {
             }
 
             let result = await redact(eventOrTransactionID, on: timeline)
-            if case .failure = result {
-                return result
+            if case .failure(let error) = result {
+                failedCount += 1
+                if firstError == nil {
+                    firstError = error
+                }
             }
+        }
+
+        if failedCount > 0 {
+            if failedCount < eventOrTransactionIDs.count {
+                return .failure(.partialRedactionFailure(failedCount: failedCount, totalCount: eventOrTransactionIDs.count))
+            }
+            return .failure(firstError ?? .generic)
         }
 
         return .success(())
@@ -620,8 +631,7 @@ class TimelineController: TimelineControllerProtocol {
 
     private func ensurePrivacyModeAuthorityBeforeSend() async -> Bool {
         guard let privacyModeService else { return true }
-        return await PrivacyModeSendAuthorityGate.resolve(emergencyPrivacyModeEnabled: appSettings.junchatEmergencyPrivacyModeEnabled,
-                                                          privacyModeService: privacyModeService,
+        return await PrivacyModeSendAuthorityGate.resolve(privacyModeService: privacyModeService,
                                                           roomID: roomID,
                                                           authorityTimeout: privacyModeAuthorityTimeout) != nil
     }

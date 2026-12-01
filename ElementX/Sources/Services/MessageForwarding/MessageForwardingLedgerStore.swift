@@ -140,6 +140,7 @@ extension MessageForwardingLedgerStoreProtocol {
 struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
     static let keyPrefix = "junchat.message-forwarding-ledger.v1."
     static let defaultMaximumEntryCount = 1000
+    static let defaultEntryTimeToLive: TimeInterval = 7 * 24 * 60 * 60
     private static let mutationLock = NSLock()
 
     static func clearAll(in userDefaults: UserDefaults) {
@@ -153,12 +154,20 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
     private let userDefaults: UserDefaults
     private let storage: UserDefaultsStorage<Ledger>
     private let maximumEntryCount: Int
+    private let entryTimeToLive: TimeInterval
+    private let now: @Sendable () -> Date
 
-    init(userDefaults: UserDefaults, maximumEntryCount: Int = Self.defaultMaximumEntryCount) {
+    init(userDefaults: UserDefaults,
+         maximumEntryCount: Int = Self.defaultMaximumEntryCount,
+         entryTimeToLive: TimeInterval = Self.defaultEntryTimeToLive,
+         now: @escaping @Sendable () -> Date = { .now }) {
         precondition(maximumEntryCount > 0)
+        precondition(entryTimeToLive > 0)
         self.userDefaults = userDefaults
         storage = UserDefaultsStorage(userDefaults: userDefaults)
         self.maximumEntryCount = maximumEntryCount
+        self.entryTimeToLive = entryTimeToLive
+        self.now = now
     }
 
     func state(accountID: String,
@@ -171,10 +180,14 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
                 destinationRoomID: String,
                 items: [MessageForwardingItem]) -> [MessageForwardingLedgerState?] {
         Self.mutationLock.withLock {
-            switch loadLedger(forKey: storageKey(accountID: accountID)) {
+            let key = storageKey(accountID: accountID)
+            switch loadLedger(forKey: key) {
             case .missing:
                 return Array(repeating: nil, count: items.count)
-            case .loaded(let ledger):
+            case .loaded(var ledger):
+                if pruneExpiredEntries(in: &ledger, at: now()) {
+                    _ = persist(ledger.destinations.isEmpty ? nil : ledger, forKey: key)
+                }
                 let destination = ledger.destinations[fingerprint([destinationRoomID])]
                 return items.map { destination?[itemFingerprint($0)]?.visibleState }
             case .corrupt:
@@ -188,10 +201,14 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
                            destinationRoomID: String,
                            items: [MessageForwardingItem]) -> [MessageForwardingLedgerRestorationState?] {
         Self.mutationLock.withLock {
-            switch loadLedger(forKey: storageKey(accountID: accountID)) {
+            let key = storageKey(accountID: accountID)
+            switch loadLedger(forKey: key) {
             case .missing:
                 return Array(repeating: nil, count: items.count)
-            case .loaded(let ledger):
+            case .loaded(var ledger):
+                if pruneExpiredEntries(in: &ledger, at: now()) {
+                    _ = persist(ledger.destinations.isEmpty ? nil : ledger, forKey: key)
+                }
                 let destination = ledger.destinations[fingerprint([destinationRoomID])]
                 return items.map { destination?[itemFingerprint($0)]?.restorationState(for: owner) }
             case .corrupt:
@@ -210,11 +227,13 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
         return Self.mutationLock.withLock {
             let key = storageKey(accountID: accountID)
             let destinationKey = fingerprint([destinationRoomID])
+            let currentDate = now()
             var ledger: Ledger
             switch loadLedger(forKey: key) {
             case .missing:
                 ledger = Ledger()
-            case .loaded(let storedLedger):
+            case .loaded(var storedLedger):
+                _ = pruneExpiredEntries(in: &storedLedger, at: currentDate)
                 ledger = storedLedger
             case .corrupt:
                 return .persistenceFailed
@@ -230,6 +249,13 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
             }
 
             let newEntryCount = itemKeys.count - existingEntries.count
+            if ledger.entryCount > maximumEntryCount - newEntryCount {
+                evictOldestStaleEntriesIfNeeded(in: &ledger,
+                                                requiredFreeSlots: newEntryCount,
+                                                activeLaunchID: owner.launchID,
+                                                excludingDestinationKey: destinationKey,
+                                                excludingItemKeys: itemKeys)
+            }
             guard ledger.entryCount <= maximumEntryCount - newEntryCount else {
                 return .capacityExceeded
             }
@@ -237,7 +263,8 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
             for itemKey in itemKeys {
                 ledger.destinations[destinationKey, default: [:]][itemKey] = .init(state: .admitting,
                                                                                    owner: owner,
-                                                                                   admissionStarted: false)
+                                                                                   admissionStarted: false,
+                                                                                   createdAt: currentDate)
             }
             return persist(ledger, forKey: key) ? .stored : .persistenceFailed
         }
@@ -402,6 +429,65 @@ struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
         }
     }
 
+    private func pruneExpiredEntries(in ledger: inout Ledger, at currentDate: Date) -> Bool {
+        var didPrune = false
+        for (destinationKey, var destination) in ledger.destinations {
+            let beforeCount = destination.count
+            destination = destination.filter { !$0.value.isExpired(at: currentDate, ttl: entryTimeToLive) }
+            if destination.count != beforeCount {
+                didPrune = true
+            }
+            if destination.isEmpty {
+                ledger.destinations.removeValue(forKey: destinationKey)
+            } else {
+                ledger.destinations[destinationKey] = destination
+            }
+        }
+        return didPrune
+    }
+
+    private func evictOldestStaleEntriesIfNeeded(in ledger: inout Ledger,
+                                                 requiredFreeSlots: Int,
+                                                 activeLaunchID: String,
+                                                 excludingDestinationKey: String,
+                                                 excludingItemKeys: Set<String>) {
+        let targetEntryCount = maximumEntryCount - requiredFreeSlots
+        guard ledger.entryCount > targetEntryCount else { return }
+
+        var candidates = [(destinationKey: String, itemKey: String, createdAt: Date)]()
+        for (destinationKey, destination) in ledger.destinations {
+            for (itemKey, entry) in destination {
+                if destinationKey == excludingDestinationKey, excludingItemKeys.contains(itemKey) {
+                    continue
+                }
+                let isStale = entry.owner == nil || entry.owner?.launchID != activeLaunchID
+                guard isStale else { continue }
+                candidates.append((destinationKey: destinationKey,
+                                   itemKey: itemKey,
+                                   createdAt: entry.createdAt ?? .distantPast))
+            }
+        }
+
+        candidates.sort { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt {
+                return lhs.createdAt < rhs.createdAt
+            }
+            if lhs.destinationKey != rhs.destinationKey {
+                return lhs.destinationKey < rhs.destinationKey
+            }
+            return lhs.itemKey < rhs.itemKey
+        }
+
+        var remainingToEvict = ledger.entryCount - targetEntryCount
+        for candidate in candidates where remainingToEvict > 0 {
+            ledger.destinations[candidate.destinationKey]?.removeValue(forKey: candidate.itemKey)
+            if ledger.destinations[candidate.destinationKey]?.isEmpty == true {
+                ledger.destinations.removeValue(forKey: candidate.destinationKey)
+            }
+            remainingToEvict -= 1
+        }
+    }
+
     private func persist(_ ledger: Ledger?, forKey key: String) -> Bool {
         storage[key] = ledger
         return storage[key] == ledger
@@ -460,6 +546,7 @@ private struct LedgerEntry: Codable, Equatable {
     var state: MessageForwardingLedgerState
     var owner: MessageForwardingLedgerOwner?
     var admissionStarted: Bool
+    var createdAt: Date?
 
     var isSafeReservation: Bool {
         state == .admitting && !admissionStarted
@@ -467,6 +554,11 @@ private struct LedgerEntry: Codable, Equatable {
 
     var visibleState: MessageForwardingLedgerState? {
         isSafeReservation ? nil : state
+    }
+
+    func isExpired(at currentDate: Date, ttl: TimeInterval) -> Bool {
+        guard let createdAt else { return false }
+        return currentDate.timeIntervalSince(createdAt) >= ttl
     }
 
     func restorationState(for restoringOwner: MessageForwardingLedgerOwner) -> MessageForwardingLedgerRestorationState? {
@@ -481,10 +573,12 @@ private struct LedgerEntry: Codable, Equatable {
 
     init(state: MessageForwardingLedgerState,
          owner: MessageForwardingLedgerOwner?,
-         admissionStarted: Bool = true) {
+         admissionStarted: Bool = true,
+         createdAt: Date? = nil) {
         self.state = state
         self.owner = owner
         self.admissionStarted = admissionStarted
+        self.createdAt = createdAt
     }
 
     init(from decoder: Decoder) throws {
@@ -497,6 +591,7 @@ private struct LedgerEntry: Codable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(state: container.decode(MessageForwardingLedgerState.self, forKey: .state),
                       owner: container.decodeIfPresent(MessageForwardingLedgerOwner.self, forKey: .owner),
-                      admissionStarted: container.decodeIfPresent(Bool.self, forKey: .admissionStarted) ?? true)
+                      admissionStarted: container.decodeIfPresent(Bool.self, forKey: .admissionStarted) ?? true,
+                      createdAt: container.decodeIfPresent(Date.self, forKey: .createdAt))
     }
 }

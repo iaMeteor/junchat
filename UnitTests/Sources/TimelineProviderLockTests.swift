@@ -1044,8 +1044,8 @@ extension TimelineViewModelTests {
     }
 
     @Test
-    func cancellingBulkRedactionReleasesProviderOwnership() async throws {
-        let item = makeProviderLockItem(eventID: "cancelled-bulk-redaction")
+    func deinitializingTimelineViewModelCompletesBulkRedactionAndReleasesProviderOwnership() async throws {
+        let item = makeProviderLockItem(eventID: "surviving-bulk-redaction")
         let timelineController = CancellableRedactionTimelineController(timelineItems: [item])
         defer { timelineController.redactionGate.resume() }
         var viewModel: TimelineViewModel? = makeProviderLockViewModel(timelineController: timelineController)
@@ -1059,11 +1059,11 @@ extension TimelineViewModelTests {
 
         #expect(timelineController.providerMutationToken() == nil)
         viewModel = nil
-        for _ in 0..<100 where !timelineController.redactionGate.wasCancelled {
+        for _ in 0..<20 {
             await Task.yield()
         }
         #expect(weakViewModel == nil)
-        #expect(timelineController.redactionGate.wasCancelled)
+        #expect(!timelineController.redactionGate.wasCancelled)
 
         timelineController.redactionGate.resume()
         var didReleaseProvider = false
@@ -1072,6 +1072,82 @@ extension TimelineViewModelTests {
             await Task.yield()
         }
         #expect(didReleaseProvider)
+        #expect(timelineController.redactedEventOrTransactionIDs == [.eventID("surviving-bulk-redaction")])
+    }
+
+    @Test
+    func partialBulkRedactionFailureSurfacesCountToastEvenAfterViewModelDeallocates() async throws {
+        let items = [
+            makeProviderLockItem(eventID: "partial-ok"),
+            makeProviderLockItem(eventID: "partial-fail")
+        ]
+        let timelineProxy = TimelineProxyMock(.init())
+        let gate = TimelineOperationGate()
+        defer { gate.resume() }
+        var gatedFirstCall = false
+        timelineProxy.redactReasonClosure = { eventOrTransactionID, _ in
+            if !gatedFirstCall {
+                gatedFirstCall = true
+                await gate.wait()
+            }
+            return eventOrTransactionID == .eventID("partial-fail") ? .failure(.failedRedacting) : .success(())
+        }
+        let timelineController = MockTimelineController(timelineItems: items, timelineProxy: timelineProxy)
+        var viewModel: TimelineViewModel? = makeProviderLockViewModel(timelineController: timelineController)
+        weak let weakViewModel = viewModel
+        viewModel?.state.canCurrentUserRedactOthers = true
+
+        viewModel?.process(viewAction: .handleTimelineItemMenuAction(itemID: items[0].id, action: .selectMessages))
+        viewModel?.process(viewAction: .toggleMessageSelection(itemID: items[1].id))
+
+        let firstStarted = deferFulfillment(gate.started) { _ in true }
+        viewModel?.process(viewAction: .confirmMessageRedaction)
+        try await firstStarted.fulfill()
+
+        viewModel = nil
+        await Task.yield()
+        #expect(weakViewModel == nil)
+
+        gate.resume()
+        for _ in 0..<100 where userIndicatorControllerMock.submitIndicatorDelayCallsCount == 0 {
+            await Task.yield()
+        }
+
+        #expect(Set(timelineController.redactedEventOrTransactionIDs) == [.eventID("partial-ok"), .eventID("partial-fail")])
+        #expect(userIndicatorControllerMock.submitIndicatorDelayCallsCount == 1)
+        #expect(userIndicatorControllerMock.submitIndicatorDelayReceivedArguments?.indicator.title == UntranslatedL10n.screenRoomMessageSelectionDeletePartialFailure(1, 2))
+        #expect(timelineController.providerMutationToken() != nil)
+    }
+
+    @Test
+    func redactAndForwardSucceedWhileSameProviderTimelineIsRebuilding() async throws {
+        let item = makeProviderLockItem(eventID: "rebuild-action-item")
+        let timelineController = MockTimelineController(timelineItems: [item])
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+        viewModel.state.canCurrentUserRedactOthers = true
+
+        // Simulate an in-progress same-provider rebuild (settled generation matches rendered generation).
+        timelineController.isTimelineItemsBuildInProgress = true
+        timelineController.timelineItemsGeneration = 1
+
+        // Single-message redaction should still execute immediately during same-provider rebuild.
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .redact))
+        for _ in 0..<100 where timelineController.redactedEventOrTransactionIDs.isEmpty {
+            await Task.yield()
+        }
+        #expect(timelineController.redactedEventOrTransactionIDs == [.eventID("rebuild-action-item")])
+
+        // Direct forward tapped during a same-provider rebuild queues and executes once the rebuild settles.
+        let forwarded = forwardingFulfillment(viewModel: viewModel, itemIDs: [item.id])
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .forward(itemID: item.id)))
+        await Task.yield()
+
+        timelineController.isTimelineItemsBuildInProgress = false
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [item],
+                                                                isSwitchingTimelines: false,
+                                                                providerGeneration: timelineController.timelineItemsProviderGeneration,
+                                                                timelineItemsGeneration: timelineController.timelineItemsGeneration))
+        try await forwarded.fulfill()
     }
 
     @Test
@@ -1276,6 +1352,182 @@ extension TimelineViewModelTests {
             #expect(actions.actions.contains(.forward(itemID: item.id)))
             #expect(!actions.secondaryActions.contains(.selectMessages))
         }
+    }
+
+    @Test
+    func privacyControlledTextAndShareCardBlockForwardCopyAndCopyLink() throws {
+        let shareURL = try #require(URL(string: "https://example.org/secret"))
+        var formattedBody = AttributedString(shareURL.absoluteString)
+        formattedBody.link = shareURL
+        let textItem = TextRoomTimelineItem(id: .event(uniqueID: .init("privacy-text"), eventOrTransactionID: .eventID("$privacy-text")),
+                                            timestamp: .mock,
+                                            isOutgoing: true,
+                                            isEditable: false,
+                                            canBeRepliedTo: true,
+                                            sender: .init(id: "@alice:server.com", displayName: "alice"),
+                                            content: .init(body: shareURL.absoluteString, formattedBody: formattedBody),
+                                            properties: .init(isPrivacyControlled: true))
+
+        #expect(JunchatShareCard.parse(body: textItem.body, links: textItem.links)?.url == shareURL)
+        #expect(!textItem.isForwardable)
+        #expect(!textItem.isCopyable)
+
+        let actions = try #require(TimelineItemMenuActionProvider(timelineItem: textItem,
+                                                                  canCurrentUserSendMessage: true,
+                                                                  canCurrentUserRedactSelf: true,
+                                                                  canCurrentUserRedactOthers: true,
+                                                                  canCurrentUserPin: false,
+                                                                  pinnedEventIDs: [],
+                                                                  isDM: true,
+                                                                  isViewSourceEnabled: false,
+                                                                  areThreadsEnabled: true,
+                                                                  timelineKind: .live,
+                                                                  emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings))
+                .makeActions())
+
+        #expect(!actions.actions.contains(.forward(itemID: textItem.id)))
+        #expect(!actions.actions.contains(.copy))
+        #expect(!actions.actions.contains(.translate))
+        #expect(!actions.actions.contains(.copyLink(shareURL)))
+        #expect(actions.secondaryActions.contains(.redact))
+        #expect(actions.secondaryActions.contains(.selectMessages))
+    }
+
+    @Test
+    func privacyControlledMediaBlocksForwardCopyCaptionShareAndSave() throws {
+        let imageItem = ImageRoomTimelineItem(id: .event(uniqueID: .init("privacy-image"), eventOrTransactionID: .eventID("$privacy-image")),
+                                              timestamp: .mock,
+                                              isOutgoing: true,
+                                              isEditable: false,
+                                              canBeRepliedTo: true,
+                                              sender: .init(id: "@alice:server.com", displayName: "alice"),
+                                              content: .init(filename: "secret.jpeg",
+                                                             caption: "Secret caption",
+                                                             imageInfo: .mockImage,
+                                                             thumbnailInfo: .mockThumbnail,
+                                                             contentType: .jpeg),
+                                              properties: .init(isPrivacyControlled: true))
+
+        #expect(!imageItem.isForwardable)
+        #expect(!imageItem.isCopyable)
+
+        let liveActions = try #require(TimelineItemMenuActionProvider(timelineItem: imageItem,
+                                                                      canCurrentUserSendMessage: true,
+                                                                      canCurrentUserRedactSelf: true,
+                                                                      canCurrentUserRedactOthers: true,
+                                                                      canCurrentUserPin: false,
+                                                                      pinnedEventIDs: [],
+                                                                      isDM: true,
+                                                                      isViewSourceEnabled: false,
+                                                                      areThreadsEnabled: true,
+                                                                      timelineKind: .live,
+                                                                      emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings))
+                .makeActions())
+        #expect(!liveActions.actions.contains(.forward(itemID: imageItem.id)))
+        #expect(!liveActions.actions.contains(.copyCaption))
+
+        let mediaActions = try #require(TimelineItemMenuActionProvider(timelineItem: imageItem,
+                                                                       canCurrentUserSendMessage: true,
+                                                                       canCurrentUserRedactSelf: true,
+                                                                       canCurrentUserRedactOthers: true,
+                                                                       canCurrentUserPin: false,
+                                                                       pinnedEventIDs: [],
+                                                                       isDM: true,
+                                                                       isViewSourceEnabled: false,
+                                                                       areThreadsEnabled: true,
+                                                                       timelineKind: .media(.mediaFilesScreen),
+                                                                       emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings))
+                .makeActions())
+        #expect(!mediaActions.actions.contains(.forward(itemID: imageItem.id)))
+        #expect(!mediaActions.actions.contains(.share))
+        #expect(!mediaActions.actions.contains(.save))
+        #expect(mediaActions.secondaryActions.contains(.redact))
+    }
+
+    @Test
+    func composerIsNotClearedBeforePrivacyAuthorityCompletesAndPreservesDraftOnTeardown() async throws {
+        let recorder = PrivacyModeSendOrderRecorder()
+        let privacyModeService = LifecyclePrivacyModeService(recorder: recorder)
+        let timelineController = PrivacyModeSendOrderTimelineController(recorder: recorder)
+        let clientProxy = ClientProxyMock(.init())
+        let userSession = UserSessionMock(.init(clientProxy: clientProxy, privacyModeService: privacyModeService))
+        var viewModel: TimelineViewModel? = TimelineViewModel(roomProxy: JoinedRoomProxyMock(.init(name: "")),
+                                                              timelineController: timelineController,
+                                                              userSession: userSession,
+                                                              mediaPlayerProvider: MediaPlayerProviderMock(),
+                                                              userIndicatorController: userIndicatorControllerMock,
+                                                              appMediator: AppMediatorMock.default,
+                                                              appSettings: ServiceLocator.shared.settings,
+                                                              analyticsService: ServiceLocator.shared.analytics,
+                                                              emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings),
+                                                              linkMetadataProvider: LinkMetadataProvider(),
+                                                              timelineControllerFactory: TimelineControllerFactoryMock(.init()))
+        var composerClearCount = 0
+        let cancellable = viewModel?.actions.sink { action in
+            if case .composer(action: .clear) = action {
+                composerClearCount += 1
+            }
+        }
+
+        viewModel?.process(composerAction: .sendMessage(plain: "draft text",
+                                                        html: nil,
+                                                        mode: .default,
+                                                        intentionalMentions: .init(userIDs: [], atRoom: false)))
+        try await privacyModeService.waitUntilLoadCount(1)
+
+        // Leaving the room during the privacy-authority window must not have cleared the composer yet.
+        #expect(composerClearCount == 0)
+
+        viewModel = nil
+        try await Task.sleep(for: .milliseconds(20))
+        await privacyModeService.completeLoads()
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(composerClearCount == 0)
+        #expect(await recorder.events == ["load-start", "load-cancelled"])
+        #expect(timelineController.timelineItems.isEmpty)
+        withExtendedLifetime(cancellable) { }
+    }
+
+    @Test
+    func composerClearsOncePrivacyAuthorityResolvesAndMessageCommits() async throws {
+        let recorder = PrivacyModeSendOrderRecorder()
+        let privacyModeService = LifecyclePrivacyModeService(recorder: recorder)
+        let timelineController = PrivacyModeSendOrderTimelineController(recorder: recorder)
+        let clientProxy = ClientProxyMock(.init())
+        let userSession = UserSessionMock(.init(clientProxy: clientProxy, privacyModeService: privacyModeService))
+        let viewModel = TimelineViewModel(roomProxy: JoinedRoomProxyMock(.init(name: "")),
+                                          timelineController: timelineController,
+                                          userSession: userSession,
+                                          mediaPlayerProvider: MediaPlayerProviderMock(),
+                                          userIndicatorController: userIndicatorControllerMock,
+                                          appMediator: AppMediatorMock.default,
+                                          appSettings: ServiceLocator.shared.settings,
+                                          analyticsService: ServiceLocator.shared.analytics,
+                                          emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings),
+                                          linkMetadataProvider: LinkMetadataProvider(),
+                                          timelineControllerFactory: TimelineControllerFactoryMock(.init()))
+        var composerClearCount = 0
+        let cancellable = viewModel.actions.sink { action in
+            if case .composer(action: .clear) = action {
+                composerClearCount += 1
+            }
+        }
+
+        viewModel.process(composerAction: .sendMessage(plain: "committed message",
+                                                       html: nil,
+                                                       mode: .default,
+                                                       intentionalMentions: .init(userIDs: [], atRoom: false)))
+        try await privacyModeService.waitUntilLoadCount(1)
+        #expect(composerClearCount == 0)
+
+        await privacyModeService.completeLoads()
+        try await recorder.waitForEventCount(3)
+
+        #expect(composerClearCount == 1)
+        #expect(await recorder.events == ["load-start", "load-completed", "send"])
+        #expect(timelineController.timelineItems.count == 1)
+        withExtendedLifetime(cancellable) { }
     }
 
     private func makeProviderLockViewModel(timelineController: TimelineControllerProtocol,
@@ -1649,5 +1901,6 @@ private final class CancellableRedactionTimelineController: MockTimelineControll
 
     override func redact(_ eventOrTransactionID: TimelineItemIdentifier.EventOrTransactionID) async {
         await redactionGate.wait()
+        await super.redact(eventOrTransactionID)
     }
 }

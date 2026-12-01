@@ -1059,18 +1059,15 @@ final class TimelineViewModelTests {
     }
 
     @Test
-    func emergencyOverrideStillPerformsPreSendAuthorityMigration() async throws {
+    func preSendAuthorityMigrationResolvesBeforeSendingMessage() async throws {
         let recorder = PrivacyModeSendOrderRecorder()
         let privacyModeService = PrivacyModeSendOrderService(recorder: recorder,
                                                              loadResult: .success(false))
         let timelineController = PrivacyModeSendOrderTimelineController(recorder: recorder)
-        let appSettings = AppSettings()
-        appSettings.junchatEmergencyPrivacyModeEnabled = true
         let viewModel = makeViewModel(timelineController: timelineController,
-                                      privacyModeService: privacyModeService,
-                                      appSettings: appSettings)
+                                      privacyModeService: privacyModeService)
 
-        viewModel.process(composerAction: .sendMessage(plain: "emergency message",
+        viewModel.process(composerAction: .sendMessage(plain: "regular message",
                                                        html: nil,
                                                        mode: .default,
                                                        intentionalMentions: .init(userIDs: [], atRoom: false)))
@@ -1671,7 +1668,7 @@ private final class MessageEventContentGate {
     }
 }
 
-private actor PrivacyModeSendOrderRecorder {
+actor PrivacyModeSendOrderRecorder {
     private(set) var events = [String]()
 
     func record(_ event: String) {
@@ -1774,7 +1771,7 @@ private actor HeldLegacyMigrationTransport: PrivacyModeTransportProtocol {
     }
 }
 
-private actor PrivacyModeSendOrderService: PrivacyModeServiceProtocol {
+actor PrivacyModeSendOrderService: PrivacyModeServiceProtocol {
     private let recorder: PrivacyModeSendOrderRecorder
     private let loadResult: Result<Bool, PrivacyModeServiceError>
     private let storedCachedValue: Bool?
@@ -1805,7 +1802,7 @@ private actor PrivacyModeSendOrderService: PrivacyModeServiceProtocol {
     }
 }
 
-private actor LifecyclePrivacyModeService: PrivacyModeServiceProtocol {
+actor LifecyclePrivacyModeService: PrivacyModeServiceProtocol {
     private let recorder: PrivacyModeSendOrderRecorder
     private var loadContinuations = [UUID: CheckedContinuation<Result<Bool, PrivacyModeServiceError>, Never>]()
     private var loadCount = 0
@@ -1894,7 +1891,7 @@ private actor PendingCancellablePrivacyModeService: PrivacyModeServiceProtocol {
     }
 }
 
-private final class PrivacyModeSendOrderTimelineController: MockTimelineController {
+final class PrivacyModeSendOrderTimelineController: MockTimelineController {
     private let recorder: PrivacyModeSendOrderRecorder
 
     init(recorder: PrivacyModeSendOrderRecorder) {
