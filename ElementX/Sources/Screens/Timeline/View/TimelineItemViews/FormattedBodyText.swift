@@ -27,6 +27,7 @@ struct FormattedBodyText: View {
     private let attributedString: AttributedString
     private let additionalWhitespacesCount: Int
     private let boostFontSize: Bool
+    let isCopyAllowed: Bool
     
     private let defaultAttributesContainer: AttributeContainer = {
         var container = AttributeContainer()
@@ -58,16 +59,22 @@ struct FormattedBodyText: View {
     
     init(attributedString: AttributedString,
          additionalWhitespacesCount: Int = 0,
-         boostFontSize: Bool = false) {
+         boostFontSize: Bool = false,
+         isCopyAllowed: Bool = true) {
         self.attributedString = attributedString
         self.additionalWhitespacesCount = additionalWhitespacesCount
         self.boostFontSize = boostFontSize
+        self.isCopyAllowed = isCopyAllowed
     }
     
-    init(text: String, additionalWhitespacesCount: Int = 0, boostFontSize: Bool = false) {
+    init(text: String,
+         additionalWhitespacesCount: Int = 0,
+         boostFontSize: Bool = false,
+         isCopyAllowed: Bool = true) {
         self.init(attributedString: AttributedString(text),
                   additionalWhitespacesCount: additionalWhitespacesCount,
-                  boostFontSize: boostFontSize)
+                  boostFontSize: boostFontSize,
+                  isCopyAllowed: isCopyAllowed)
     }
     
     /// These is needed to create the slightly off inlined timestamp effect
@@ -99,13 +106,18 @@ struct FormattedBodyText: View {
                         BlockquoteView(attributedString: component.attributedString, mode: .rendering)
                             .timelineBubbleLayoutSize(.bubbleWidth(mode: .rendering))
                     case .codeBlock:
-                        CodeBlockView(attributedString: component.attributedString, mode: .rendering)
-                            .timelineBubbleLayoutSize(.bubbleWidth(mode: .rendering))
-                            .contextMenu {
-                                Button(L10n.actionCopy) {
-                                    UIPasteboard.general.string = component.attributedString.string
+                        if isCopyAllowed {
+                            CodeBlockView(attributedString: component.attributedString, mode: .rendering)
+                                .contextMenu {
+                                    Button(L10n.actionCopy) {
+                                        UIPasteboard.general.string = component.attributedString.string
+                                    }
                                 }
-                            }
+                                .timelineBubbleLayoutSize(.bubbleWidth(mode: .rendering))
+                        } else {
+                            CodeBlockView(attributedString: component.attributedString, mode: .rendering)
+                                .timelineBubbleLayoutSize(.bubbleWidth(mode: .rendering))
+                        }
                     case .plainText:
                         MessageText(attributedString: component.attributedString)
                             .padding(.horizontal, 4)

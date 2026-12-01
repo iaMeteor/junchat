@@ -68,14 +68,16 @@ struct UserLocationCell: View {
                 if case .live = kind, isOwnUser {
                     StopButton { onStop?() }
                 }
-                Button { onShare?() } label: {
-                    CompoundIcon(\.shareIos)
-                        .foregroundStyle(.compound.iconPrimary)
-                        .padding(5)
-                        .overlay(RoundedRectangle(cornerRadius: 99)
-                            .inset(by: -0.5)
-                            .stroke(.compound.borderInteractiveSecondary, lineWidth: 1))
-                        .accessibilityLabel(L10n.actionShare)
+                if let onShare {
+                    Button { onShare() } label: {
+                        CompoundIcon(\.shareIos)
+                            .foregroundStyle(.compound.iconPrimary)
+                            .padding(5)
+                            .overlay(RoundedRectangle(cornerRadius: 99)
+                                .inset(by: -0.5)
+                                .stroke(.compound.borderInteractiveSecondary, lineWidth: 1))
+                            .accessibilityLabel(L10n.actionShare)
+                    }
                 }
             }
             .padding(.vertical, 12)
@@ -90,19 +92,25 @@ struct UserLocationCell_Previews: PreviewProvider, TestablePreview {
         UserLocationCell(profile: .mockDan,
                          isOwnUser: true,
                          kind: .static(isUserLocation: true, timestamp: .mock),
-                         mediaProvider: MediaProviderMock(configuration: .init()))
+                         mediaProvider: MediaProviderMock(configuration: .init()),
+                         onShare: { },
+                         onStop: nil)
             .previewDisplayName("Stiatc user locaton")
             .previewLayout(.sizeThatFits)
         UserLocationCell(profile: .mockDan,
                          isOwnUser: false,
                          kind: .static(isUserLocation: false, timestamp: .mock),
-                         mediaProvider: MediaProviderMock(configuration: .init()))
+                         mediaProvider: MediaProviderMock(configuration: .init()),
+                         onShare: { },
+                         onStop: nil)
             .previewDisplayName("Static pin location")
             .previewLayout(.sizeThatFits)
         UserLocationCell(profile: .mockDan,
                          isOwnUser: true,
                          kind: .live,
-                         mediaProvider: MediaProviderMock(configuration: .init()))
+                         mediaProvider: MediaProviderMock(configuration: .init()),
+                         onShare: { },
+                         onStop: nil)
             .previewDisplayName("Live location")
             .previewLayout(.sizeThatFits)
     }

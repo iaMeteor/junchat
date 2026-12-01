@@ -12,4 +12,17 @@ struct StaticLocationData: Hashable {
     let geoURI: GeoURI
     let kind: StaticLocationKind
     let timestamp: Date
+    let isPrivacyControlled: Bool
+
+    init(sender: TimelineItemSender,
+         geoURI: GeoURI,
+         kind: StaticLocationKind,
+         timestamp: Date,
+         isPrivacyControlled: Bool = false) {
+        self.sender = sender
+        self.geoURI = geoURI
+        self.kind = kind
+        self.timestamp = timestamp
+        self.isPrivacyControlled = isPrivacyControlled
+    }
 }

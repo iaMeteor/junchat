@@ -88,6 +88,9 @@ struct JunchatPasswordChangeClient {
                 if retryResponse.statusCode == 401 || retryResponse.statusCode == 403 {
                     return .failure(.forbiddenAccess)
                 }
+
+                MXLog.error("Failed changing account password: HTTP \(retryResponse.statusCode)")
+                return .failure(.invalidResponse)
             }
 
             if firstResponse.statusCode == 401 || firstResponse.statusCode == 403 {

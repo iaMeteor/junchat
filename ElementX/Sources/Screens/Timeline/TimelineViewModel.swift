@@ -46,9 +46,15 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
     private var currentUserProxy: RoomMemberProxyProtocol?
 
+    private struct PendingPrivacyAuthoritySend: Equatable {
+        let draft: TimelineComposerDraftSnapshot
+        let intentionalMentions: IntentionalMentions
+    }
+
     private var paginateBackwardsTask: Task<Void, Never>?
     private var paginateForwardsTask: Task<Void, Never>?
     private var sendMessageTasks = [UUID: Task<Void, Never>]()
+    private var pendingPrivacyAuthoritySends = OrderedDictionary<UUID, PendingPrivacyAuthoritySend>()
     private var prepareMessageForwardingTask: Task<Void, Never>?
     private var prepareDirectMessageForwardingTask: Task<Void, Never>?
     private var pendingDirectForwardItemID: TimelineItemIdentifier?
@@ -630,7 +636,8 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         if prepareMessageForwardingTask != nil || pendingMessageSelectionForward {
             cancelMessageForwardingPreparation()
         }
-        if providerGeneration == renderedProviderGeneration {
+        let isSameProvider = providerGeneration == renderedProviderGeneration
+        if isSameProvider {
             renderedTimelineItemsGeneration = timelineItemsGeneration
             refreshMessageSelectionProviderLeaseIfNeeded()
             reconcileMessageSelection(with: updatedItems)
@@ -641,7 +648,7 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         }
         buildTimelineViews(timelineItems: updatedItems, isSwitchingTimelines: isSwitchingTimelines)
 
-        if providerGeneration == renderedProviderGeneration {
+        if isSameProvider {
             if shouldForwardSelection, state.messageSelectionState.isActive {
                 forwardMessageSelection()
             } else if let queuedDirectForwardItemID,
@@ -1205,11 +1212,20 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             false
         }
 
-        if !requiresPrivacyModeAuthority {
+        let committedDraft = TimelineComposerDraftSnapshot(plain: message, html: html, mode: mode)
+        let pendingSend = PendingPrivacyAuthoritySend(draft: committedDraft, intentionalMentions: intentionalMentions)
+        let taskID = UUID()
+
+        if requiresPrivacyModeAuthority {
+            guard !pendingPrivacyAuthoritySends.values.contains(pendingSend) else {
+                return
+            }
+            pendingPrivacyAuthoritySends[taskID] = pendingSend
+            actionsSubject.send(.composer(action: .setPendingSendDraft(committedDraft)))
+        } else {
             actionsSubject.send(.composer(action: .clear))
         }
 
-        let taskID = UUID()
         let privacyModeService = userSession.privacyModeService
         let clientProxy = userSession.clientProxy
         let roomID = timelineController.roomID
@@ -1220,22 +1236,26 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
         sendMessageTasks[taskID] = Task { [weak self] in
             if requiresPrivacyModeAuthority {
-                guard await PrivacyModeSendAuthorityGate.resolve(privacyModeService: privacyModeService,
-                                                                 roomID: roomID,
-                                                                 authorityTimeout: authorityTimeout) != nil else {
+                let resolved = await PrivacyModeSendAuthorityGate.resolve(privacyModeService: privacyModeService,
+                                                                          roomID: roomID,
+                                                                          authorityTimeout: authorityTimeout)
+                guard resolved != nil, !Task.isCancelled else {
+                    if let self {
+                        pendingPrivacyAuthoritySends[taskID] = nil
+                        sendMessageTasks[taskID] = nil
+                        actionsSubject.send(.composer(action: .setPendingSendDraft(pendingPrivacyAuthoritySends.values.last?.draft)))
+                    }
+                    return
+                }
+
+                guard let self else { return }
+                pendingPrivacyAuthoritySends[taskID] = nil
+                actionsSubject.send(.composer(action: .clearIfMatching(committedDraft)))
+            } else {
+                guard !Task.isCancelled else {
                     self?.sendMessageTasks[taskID] = nil
                     return
                 }
-            }
-
-            guard !Task.isCancelled else {
-                self?.sendMessageTasks[taskID] = nil
-                return
-            }
-
-            if requiresPrivacyModeAuthority {
-                guard self != nil else { return }
-                actionsSubject.send(.composer(action: .clear))
             }
 
             await Self.sendCurrentMessage(message,

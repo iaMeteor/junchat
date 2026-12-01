@@ -904,6 +904,81 @@ extension NotificationBadgeRoomLedgerTests {
         #expect(ledger.serverSnapshot(for: userID)?.total == 1)
         #expect(ledger.serverSnapshot(for: userID)?.revision == 2)
     }
+
+    @Test
+    func twoStepNSEOrderedBadgeFlowWithOmittedContributionTracksRoomForMarkRoomRead() throws {
+        let fixture = try makeLedger()
+        let ledger = fixture.ledger
+        let userID = "@alice:example.org"
+        ledger.prepare(for: userID)
+        let initial = try serverSnapshot(total: 1, revision: "1", userID: userID)
+        _ = ledger.reconcileServerSnapshot(initial, expectedGeneration: nil)
+
+        // Pass 1 (NSE didReceive normalizer): optional `junchat_badge_contribution` omitted (`nil`), advances rev 1 -> 2.
+        let pushed = try serverSnapshot(total: 2, revision: "2", userID: userID)
+        let pass1Badge = ledger.applyNotification(userID: userID,
+                                                  roomID: "!room1:example.org",
+                                                  eventID: "$evt1",
+                                                  contributesToBadge: nil,
+                                                  isAuthoritative: true,
+                                                  serverSnapshot: pushed,
+                                                  fallback: 2)
+        #expect(pass1Badge == 2)
+        #expect(ledger.serverSnapshot(for: userID)?.revision == 2)
+
+        // Pass 2 (NotificationHandler.reconcileBadge after decryption): same rev 2 with contributesToBadge == true.
+        let pass2Badge = ledger.applyNotification(userID: userID,
+                                                  roomID: "!room1:example.org",
+                                                  eventID: "$evt1",
+                                                  contributesToBadge: true,
+                                                  isAuthoritative: true,
+                                                  serverSnapshot: pushed,
+                                                  fallback: 2)
+        #expect(pass2Badge == 2)
+
+        // Duplicate Pass 2 for the same event must stay idempotent and not double-count.
+        _ = ledger.applyNotification(userID: userID,
+                                     roomID: "!room1:example.org",
+                                     eventID: "$evt1",
+                                     contributesToBadge: true,
+                                     isAuthoritative: true,
+                                     serverSnapshot: pushed,
+                                     fallback: 2)
+
+        let afterRead = try #require(ledger.markRoomRead(userID: userID, roomID: "!room1:example.org"))
+        #expect(afterRead.count == 1)
+        #expect(ledger.serverSnapshot(for: userID)?.total == 1)
+        #expect(ledger.serverSnapshot(for: userID)?.revision == 2)
+    }
+
+    @Test
+    func withCurrentBadgeReturnsOrderedServerSnapshotBeforeRoomListReconciles() throws {
+        let fixture = try makeLedger()
+        let ledger = fixture.ledger
+        let userID = "@alice:example.org"
+        ledger.prepare(for: userID)
+        let newer = try serverSnapshot(total: 4, revision: "5", userID: userID)
+        _ = ledger.reconcileServerSnapshot(newer, expectedGeneration: nil)
+
+        // Earlier push (rev 4, total 2) finalizing after rev 5 arrived must resolve to 4, not stale fallback 2.
+        var deliveredForUser: NSNumber?
+        ledger.withCurrentBadge(userID: userID, fallback: 2) { badge in
+            deliveredForUser = badge
+        }
+        #expect(deliveredForUser == 4)
+
+        var deliveredForNilUser: NSNumber?
+        ledger.withCurrentBadge(userID: nil, fallback: 2) { badge in
+            deliveredForNilUser = badge
+        }
+        #expect(deliveredForNilUser == 4)
+
+        var deliveredForOtherUser: NSNumber?
+        ledger.withCurrentBadge(userID: "@other:example.org", fallback: 2) { badge in
+            deliveredForOtherUser = badge
+        }
+        #expect(deliveredForOtherUser == 4)
+    }
 }
 
 private final class NotificationBadgeLedgerTestClock: @unchecked Sendable {

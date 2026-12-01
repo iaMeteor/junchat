@@ -20,7 +20,8 @@ struct FileRoomTimelineView: View {
                                          caption: timelineItem.content.caption,
                                          formattedCaption: timelineItem.content.formattedCaption,
                                          additionalWhitespaces: timelineItem.additionalWhitespaces(),
-                                         shouldBoost: timelineItem.shouldBoost) {
+                                         shouldBoost: timelineItem.shouldBoost,
+                                         isCopyAllowed: !timelineItem.properties.isPrivacyControlled) {
                 context?.send(viewAction: .mediaTapped(itemID: timelineItem.id))
             }
             .accessibilityLabel(L10n.commonFile)
@@ -38,6 +39,7 @@ struct MediaFileRoomTimelineContent: View {
     let additionalWhitespaces: Int
     var shouldBoost = false
     var isAudioFile = false
+    var isCopyAllowed = true
     
     private var fileDescription: String {
         var fileDescription = "\(filename.validatedFileExtension.uppercased())"
@@ -67,11 +69,13 @@ struct MediaFileRoomTimelineContent: View {
             if let formattedCaption {
                 FormattedBodyText(attributedString: formattedCaption,
                                   additionalWhitespacesCount: additionalWhitespaces,
-                                  boostFontSize: shouldBoost)
+                                  boostFontSize: shouldBoost,
+                                  isCopyAllowed: isCopyAllowed)
             } else if let caption {
                 FormattedBodyText(text: caption,
                                   additionalWhitespacesCount: additionalWhitespaces,
-                                  boostFontSize: shouldBoost)
+                                  boostFontSize: shouldBoost,
+                                  isCopyAllowed: isCopyAllowed)
             }
         }
     }

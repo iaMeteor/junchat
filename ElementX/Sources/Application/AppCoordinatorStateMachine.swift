@@ -73,7 +73,9 @@ class AppCoordinatorStateMachine {
         stateMachine.addRoutes(event: .failedRestoringSession, transitions: [.restoringSession => .signedOut])
                 
         stateMachine.addRoutes(event: .completedSigningOut, transitions: [.signingOut(isSoft: false, disableAppLock: false) => .signedOut,
-                                                                          .signingOut(isSoft: false, disableAppLock: true) => .signedOut])
+                                                                          .signingOut(isSoft: false, disableAppLock: true) => .signedOut,
+                                                                          .signingOut(isSoft: true, disableAppLock: false) => .signedOut,
+                                                                          .signingOut(isSoft: true, disableAppLock: true) => .signedOut])
         stateMachine.addRoutes(event: .showSoftLogout, transitions: [.signingOut(isSoft: true, disableAppLock: false) => .softLogout])
         
         stateMachine.addRoutes(event: .clearCache, transitions: [.signedIn => .initial])

@@ -47,6 +47,11 @@ final class CallAudioSessionController {
         guard wasPrepared else { return }
         do {
             try audioSession.setAllowHapticsAndSystemSoundsDuringRecording(false)
+        } catch {
+            MXLog.error("Failed disabling call haptics during recording: \(error)")
+        }
+
+        do {
             try audioSession.setCategory(.ambient, mode: .default, options: [])
         } catch {
             MXLog.error("Failed restoring audio session category after call: \(error)")

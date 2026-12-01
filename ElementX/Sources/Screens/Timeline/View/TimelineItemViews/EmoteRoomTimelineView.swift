@@ -15,9 +15,13 @@ struct EmoteRoomTimelineView: View, TextBasedRoomTimelineViewProtocol {
     var body: some View {
         TimelineStyler(timelineItem: timelineItem) {
             if let attributedString = timelineItem.content.formattedBody {
-                FormattedBodyText(attributedString: attributedString, additionalWhitespacesCount: timelineItem.additionalWhitespaces())
+                FormattedBodyText(attributedString: attributedString,
+                                  additionalWhitespacesCount: timelineItem.additionalWhitespaces(),
+                                  isCopyAllowed: !timelineItem.properties.isPrivacyControlled)
             } else {
-                FormattedBodyText(text: timelineItem.content.body, additionalWhitespacesCount: timelineItem.additionalWhitespaces())
+                FormattedBodyText(text: timelineItem.content.body,
+                                  additionalWhitespacesCount: timelineItem.additionalWhitespaces(),
+                                  isCopyAllowed: !timelineItem.properties.isPrivacyControlled)
             }
         }
     }

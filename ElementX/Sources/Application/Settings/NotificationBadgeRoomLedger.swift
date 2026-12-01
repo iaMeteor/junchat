@@ -272,29 +272,26 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
         withExclusiveLock(fallback: fallback) {
             guard var state = loadStatePruningExpiredProvisionalEntries() else { return fallback }
 
+            let hasAuthoritativeState = state.isReconciled || state.serverSnapshot != nil
             guard let userID else {
-                return state.isReconciled ? NSNumber(value: state.snapshot.count) : fallback
+                return hasAuthoritativeState ? NSNumber(value: state.snapshot.count) : fallback
             }
 
             guard state.userID == userID else {
-                return state.isReconciled ? NSNumber(value: state.snapshot.count) : NSNumber(value: 0)
+                return hasAuthoritativeState ? NSNumber(value: state.snapshot.count) : NSNumber(value: 0)
             }
 
             let previousState = state
-            if state.serverSnapshot != nil {
-                if isAuthoritative, let serverSnapshot,
-                   serverSnapshot.userID == userID,
-                   serverSnapshot.generation == state.serverSnapshot?.generation,
-                   serverSnapshot.revision > (state.serverSnapshot?.revision ?? 0) {
-                    state.serverSnapshot = serverSnapshot
-                    if let roomID, contributesToBadge != nil {
-                        recordNotification(roomID: roomID,
-                                           eventID: eventID,
-                                           contributesToBadge: contributesToBadge,
-                                           fallback: fallback,
-                                           state: &state)
-                    }
-                }
+            if let currentSnapshot = state.serverSnapshot {
+                applyOrderedNotification(currentSnapshot: currentSnapshot,
+                                         userID: userID,
+                                         roomID: roomID,
+                                         eventID: eventID,
+                                         contributesToBadge: contributesToBadge,
+                                         isAuthoritative: isAuthoritative,
+                                         serverSnapshot: serverSnapshot,
+                                         fallback: fallback,
+                                         state: &state)
                 return NSNumber(value: persistIfChanged(state, currentState: previousState).snapshot.count)
             }
             let wasKnownStableEvent = roomID.flatMap { roomID in
@@ -482,13 +479,14 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
 
     private func resolvedBadge(userID: String?, fallback: NSNumber?, state: State?) -> NSNumber? {
         guard let state else { return fallback }
+        let hasAuthoritativeState = state.isReconciled || state.serverSnapshot != nil
         guard let userID else {
-            return state.isReconciled ? NSNumber(value: state.snapshot.count) : fallback
+            return hasAuthoritativeState ? NSNumber(value: state.snapshot.count) : fallback
         }
         guard state.userID == userID else {
-            return state.isReconciled ? NSNumber(value: state.snapshot.count) : NSNumber(value: 0)
+            return hasAuthoritativeState ? NSNumber(value: state.snapshot.count) : NSNumber(value: 0)
         }
-        if state.isReconciled {
+        if hasAuthoritativeState {
             return NSNumber(value: state.snapshot.count)
         }
         if let recentAuthoritativeCount = state.recentAuthoritativeCount {
@@ -532,6 +530,34 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
 
     private func incremented(_ count: Int) -> Int {
         count == Int.max ? Int.max : count + 1
+    }
+
+    private func applyOrderedNotification(currentSnapshot: NotificationBadgeServerSnapshot,
+                                          userID: String,
+                                          roomID: String?,
+                                          eventID: String?,
+                                          contributesToBadge: Bool?,
+                                          isAuthoritative: Bool,
+                                          serverSnapshot: NotificationBadgeServerSnapshot?,
+                                          fallback: NSNumber?,
+                                          state: inout State) {
+        guard isAuthoritative,
+              let serverSnapshot,
+              serverSnapshot.userID == userID,
+              serverSnapshot.generation == currentSnapshot.generation else {
+            return
+        }
+        if serverSnapshot.revision > currentSnapshot.revision {
+            state.serverSnapshot = serverSnapshot
+        }
+        if serverSnapshot.revision >= currentSnapshot.revision,
+           let roomID, contributesToBadge != nil {
+            recordNotification(roomID: roomID,
+                               eventID: eventID,
+                               contributesToBadge: contributesToBadge,
+                               fallback: fallback,
+                               state: &state)
+        }
     }
 
     private func recordNotification(roomID: String,

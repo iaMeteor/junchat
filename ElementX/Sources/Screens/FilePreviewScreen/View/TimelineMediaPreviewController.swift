@@ -21,8 +21,21 @@ class TimelineMediaPreviewController: QLPreviewController {
     private var detailsHostingController: UIHostingController<TimelineMediaPreviewDetailsView>?
     
     private var barButtonTimer: Timer?
+    private let suppressedBarButtonItems = NSHashTable<UIBarButtonItem>.weakObjects()
+    private let suppressedToolbars = NSHashTable<UIToolbar>.weakObjects()
+    private var didSuppressBottomBar = false
     
     private var cancellables: Set<AnyCancellable> = []
+
+    var isCurrentItemPrivacyControlled: Bool {
+        if let previewItem = currentPreviewItem as? TimelineMediaPreviewItem.Media {
+            return previewItem.timelineItem.properties.isPrivacyControlled
+        }
+        if case let .media(mediaItem) = context.viewState.currentItem {
+            return mediaItem.timelineItem.properties.isPrivacyControlled
+        }
+        return false
+    }
     
     private var navigationBar: UINavigationBar? {
         view.subviews.first?.subviews.first { $0 is UINavigationBar } as? UINavigationBar
@@ -159,17 +172,244 @@ class TimelineMediaPreviewController: QLPreviewController {
     }
     
     override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
         barButtonTimer?.invalidate()
         barButtonTimer = nil
     }
+
+    override func present(_ viewControllerToPresent: UIViewController,
+                          animated flag: Bool,
+                          completion: (() -> Void)? = nil) {
+        if isCurrentItemPrivacyControlled,
+           Self.isBlockedPrivacyExportViewController(viewControllerToPresent) {
+            MXLog.info("Suppressing system export presentation for privacy-controlled media preview")
+            completion?()
+            return
+        }
+        super.present(viewControllerToPresent, animated: flag, completion: completion)
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if isCurrentItemPrivacyControlled, Self.isBlockedPrivacySelector(action) {
+            return false
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
     
     private func updateBarButtons() {
-        guard let topItem = navigationBar?.topItem else { return }
-        
-        if topItem.leftBarButtonItem?.customView == nil {
+        applyPrivacyChromePolicy(isPrivacyControlled: isCurrentItemPrivacyControlled,
+                                 navigationBar: navigationBar,
+                                 additionalNavigationItems: childNavigationItems,
+                                 bottomBarContainer: bottomBarItemsContainer,
+                                 toolbars: discoveredToolbars)
+    }
+
+    func applyPrivacyChromePolicy(isPrivacyControlled: Bool,
+                                  navigationBar: UINavigationBar?,
+                                  additionalNavigationItems: [UINavigationItem] = [],
+                                  bottomBarContainer: UIView?,
+                                  toolbars: [UIToolbar] = []) {
+        if let topItem = navigationBar?.topItem,
+           topItem.leftBarButtonItem?.customView == nil {
             let button = UIBarButtonItem(customView: detailsButtonHostingController.view)
-            navigationBar?.topItem?.leftBarButtonItem = button
+            topItem.leftBarButtonItem = button
         }
+
+        if isPrivacyControlled {
+            suppressPrivacyChrome(navigationItems: uniqueNavigationItems(topItem: navigationBar?.topItem,
+                                                                         additionalItems: additionalNavigationItems),
+                                  bottomBarContainer: bottomBarContainer,
+                                  toolbars: toolbars)
+        } else {
+            restoreSuppressedChrome(bottomBarContainer: bottomBarContainer)
+        }
+    }
+
+    private func uniqueNavigationItems(topItem: UINavigationItem?,
+                                       additionalItems: [UINavigationItem]) -> [UINavigationItem] {
+        var navigationItems = [UINavigationItem]()
+        if let topItem {
+            navigationItems.append(topItem)
+        }
+        for item in additionalItems where !navigationItems.contains(where: { $0 === item }) {
+            navigationItems.append(item)
+        }
+        return navigationItems
+    }
+
+    private func suppressPrivacyChrome(navigationItems: [UINavigationItem],
+                                       bottomBarContainer: UIView?,
+                                       toolbars: [UIToolbar]) {
+        if let bottomBarContainer {
+            bottomBarContainer.isHidden = true
+            bottomBarContainer.alpha = 0
+            bottomBarContainer.isUserInteractionEnabled = false
+            didSuppressBottomBar = true
+        }
+
+        for toolbar in toolbars {
+            toolbar.isHidden = true
+            toolbar.alpha = 0
+            toolbar.isUserInteractionEnabled = false
+            suppressedToolbars.add(toolbar)
+            suppressBarButtonItems(toolbar.items ?? [])
+        }
+
+        suppressBarButtonItems(toolbarItems ?? [])
+        suppressBarButtonItems(children.flatMap { $0.toolbarItems ?? [] })
+
+        for navigationItem in navigationItems {
+            suppressNavigationItemExportButtons(in: navigationItem)
+        }
+    }
+
+    private func suppressNavigationItemExportButtons(in navigationItem: UINavigationItem) {
+        let detailsView = detailsButtonHostingController.view
+        let items = Self.allBarButtonItems(in: navigationItem)
+        let hasRecognizedDismissButton = items.contains(where: Self.isDismissBarButtonItem)
+        for item in items {
+            let shouldSuppress = Self.isShareOrExportBarButtonItem(item, customDetailsView: detailsView)
+                || (hasRecognizedDismissButton && item.customView !== detailsView && !Self.isDismissBarButtonItem(item))
+            if shouldSuppress {
+                suppressBarButtonItem(item)
+            }
+        }
+    }
+
+    private func restoreSuppressedChrome(bottomBarContainer: UIView?) {
+        if didSuppressBottomBar {
+            bottomBarContainer?.isHidden = false
+            bottomBarContainer?.alpha = 1
+            bottomBarContainer?.isUserInteractionEnabled = true
+            didSuppressBottomBar = false
+        }
+
+        for toolbar in suppressedToolbars.allObjects {
+            toolbar.isHidden = false
+            toolbar.alpha = 1
+            toolbar.isUserInteractionEnabled = true
+        }
+        suppressedToolbars.removeAllObjects()
+
+        for item in suppressedBarButtonItems.allObjects {
+            item.isHidden = false
+            item.isEnabled = true
+        }
+        suppressedBarButtonItems.removeAllObjects()
+    }
+
+    private func suppressBarButtonItems(_ items: [UIBarButtonItem]) {
+        for item in items {
+            suppressBarButtonItem(item)
+        }
+    }
+
+    private func suppressBarButtonItem(_ item: UIBarButtonItem) {
+        item.isHidden = true
+        item.isEnabled = false
+        suppressedBarButtonItems.add(item)
+    }
+
+    private var childNavigationItems: [UINavigationItem] {
+        children.compactMap { ($0 as? UINavigationController)?.topViewController?.navigationItem }
+    }
+
+    private var discoveredToolbars: [UIToolbar] {
+        var toolbars = [UIToolbar]()
+        if let toolbar = bottomBarItemsContainer as? UIToolbar {
+            toolbars.append(toolbar)
+        }
+        for child in children {
+            if let navigationController = child as? UINavigationController,
+               let toolbar = navigationController.toolbar,
+               !toolbars.contains(where: { $0 === toolbar }) {
+                toolbars.append(toolbar)
+            }
+        }
+        for subview in view.subviews.first?.subviews ?? [] {
+            if let toolbar = subview as? UIToolbar,
+               !toolbars.contains(where: { $0 === toolbar }) {
+                toolbars.append(toolbar)
+            }
+        }
+        return toolbars
+    }
+
+    static func isBlockedPrivacyExportViewController(_ viewController: UIViewController) -> Bool {
+        if viewController is UIActivityViewController || viewController is UIDocumentPickerViewController {
+            return true
+        }
+        if let navigationController = viewController as? UINavigationController,
+           let rootViewController = navigationController.viewControllers.first {
+            return isBlockedPrivacyExportViewController(rootViewController)
+        }
+        return false
+    }
+
+    static func isBlockedPrivacySelector(_ action: Selector) -> Bool {
+        let name = NSStringFromSelector(action).lowercased()
+        return name == "copy:"
+            || name == "cut:"
+            || name.contains("share")
+            || name.contains("export")
+            || name.contains("print")
+            || name.contains("save")
+    }
+
+    static func isDismissBarButtonItem(_ item: UIBarButtonItem) -> Bool {
+        if item.style == .done {
+            return true
+        }
+        if let actionName = item.action.map(NSStringFromSelector)?.lowercased(),
+           actionName.contains("done") || actionName.contains("dismiss") || actionName.contains("close") {
+            return true
+        }
+        if let primaryIdentifier = item.primaryAction?.identifier.rawValue.lowercased(),
+           primaryIdentifier.contains("done") || primaryIdentifier.contains("dismiss") || primaryIdentifier.contains("close") {
+            return true
+        }
+        if let identifier = item.accessibilityIdentifier?.lowercased(),
+           identifier.contains("done") || identifier.contains("dismiss") || identifier.contains("close") {
+            return true
+        }
+        if let title = item.title,
+           title == L10n.actionDone || title == L10n.actionClose || title == "Done" || title == "Close" {
+            return true
+        }
+        return false
+    }
+
+    static func isShareOrExportBarButtonItem(_ item: UIBarButtonItem, customDetailsView: UIView? = nil) -> Bool {
+        if let customDetailsView, item.customView === customDetailsView {
+            return false
+        }
+        if isDismissBarButtonItem(item) {
+            return false
+        }
+        if item.menu != nil {
+            return true
+        }
+        let blockedKeywords = ["action", "share", "activity", "export", "markup", "print", "save", "copy"]
+        let metadata = [
+            item.action.map(NSStringFromSelector)?.lowercased(),
+            item.primaryAction?.identifier.rawValue.lowercased(),
+            item.accessibilityIdentifier?.lowercased(),
+            item.accessibilityLabel?.lowercased()
+        ]
+        return metadata.contains { value in
+            guard let value else { return false }
+            return blockedKeywords.contains { value.contains($0) }
+        }
+    }
+
+    private static func allBarButtonItems(in navigationItem: UINavigationItem) -> [UIBarButtonItem] {
+        var items = [UIBarButtonItem]()
+        items.append(contentsOf: navigationItem.leftBarButtonItems ?? [])
+        items.append(contentsOf: navigationItem.rightBarButtonItems ?? [])
+        items.append(contentsOf: navigationItem.leadingItemGroups.flatMap(\.barButtonItems))
+        items.append(contentsOf: navigationItem.centerItemGroups.flatMap(\.barButtonItems))
+        items.append(contentsOf: navigationItem.trailingItemGroups.flatMap(\.barButtonItems))
+        return items
     }
     
     // MARK: Item loading
@@ -191,6 +431,7 @@ class TimelineMediaPreviewController: QLPreviewController {
         } else {
             MXLog.error("Unexpected preview item type: \(type(of: currentPreviewItem))")
         }
+        updateBarButtons()
     }
     
     private func returnToIndex(_ index: Int) async {
@@ -244,6 +485,7 @@ class TimelineMediaPreviewController: QLPreviewController {
     }
     
     private func exportFile(_ file: TimelineMediaPreviewFileExportPicker.File) {
+        guard !isCurrentItemPrivacyControlled else { return }
         let hostingController = UIHostingController(rootView: TimelineMediaPreviewFileExportPicker(file: file))
         present(hostingController, animated: true)
     }
@@ -365,10 +607,11 @@ private struct CaptionScrollView: View {
 
     @ViewBuilder
     private var captionContent: some View {
+        let isCopyAllowed = !mediaItem.timelineItem.properties.isPrivacyControlled
         if let formattedCaption = mediaItem.formattedCaption {
-            FormattedBodyText(attributedString: formattedCaption)
+            FormattedBodyText(attributedString: formattedCaption, isCopyAllowed: isCopyAllowed)
         } else if let caption = mediaItem.caption {
-            FormattedBodyText(text: caption)
+            FormattedBodyText(text: caption, isCopyAllowed: isCopyAllowed)
         }
     }
 }

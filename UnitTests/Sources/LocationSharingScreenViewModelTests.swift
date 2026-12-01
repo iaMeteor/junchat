@@ -42,6 +42,96 @@ struct LocationSharingScreenViewModelTests {
         #expect(context.viewState.isSharingUserLocation)
         #expect(context.showsUserLocationMode == .showAndFollow)
     }
+
+    @Test
+    func privacyControlledCodeBlockLocationAndTranslateSuppressCopyAndShare() async {
+        let formattedCode = AttributedString("let secret = 42")
+        let allowedBodyText = FormattedBodyText(attributedString: formattedCode)
+        let privacyBodyText = FormattedBodyText(attributedString: formattedCode, isCopyAllowed: false)
+        #expect(allowedBodyText.isCopyAllowed)
+        #expect(!privacyBodyText.isCopyAllowed)
+
+        let geoURI = GeoURI(latitude: 37.7749, longitude: -122.4194)
+        let privacyLocationItem = LocationRoomTimelineItem(id: .event(uniqueID: .init("privacy-loc"), eventOrTransactionID: .eventID("$privacy-loc")),
+                                                           timestamp: .mock,
+                                                           isOutgoing: false,
+                                                           isEditable: false,
+                                                           canBeRepliedTo: true,
+                                                           sender: .init(id: "@alice:server.com", displayName: "alice"),
+                                                           content: .init(body: "Secret place", geoURI: geoURI, kind: .sender),
+                                                           properties: .init(isPrivacyControlled: true))
+        let normalLocationItem = LocationRoomTimelineItem(id: .event(uniqueID: .init("normal-loc"), eventOrTransactionID: .eventID("$normal-loc")),
+                                                          timestamp: .mock,
+                                                          isOutgoing: false,
+                                                          isEditable: false,
+                                                          canBeRepliedTo: true,
+                                                          sender: .init(id: "@alice:server.com", displayName: "alice"),
+                                                          content: .init(body: "Public place", geoURI: geoURI, kind: .sender),
+                                                          properties: .init(isPrivacyControlled: false))
+        let privacyTextItem = TextRoomTimelineItem(id: .event(uniqueID: .init("privacy-translate"), eventOrTransactionID: .eventID("$privacy-translate")),
+                                                   timestamp: .mock,
+                                                   isOutgoing: false,
+                                                   isEditable: false,
+                                                   canBeRepliedTo: true,
+                                                   sender: .init(id: "@alice:server.com", displayName: "alice"),
+                                                   content: .init(body: "Confidential body"),
+                                                   properties: .init(isPrivacyControlled: true))
+        let normalTextItem = TextRoomTimelineItem(id: .event(uniqueID: .init("normal-translate"), eventOrTransactionID: .eventID("$normal-translate")),
+                                                  timestamp: .mock,
+                                                  isOutgoing: false,
+                                                  isEditable: false,
+                                                  canBeRepliedTo: true,
+                                                  sender: .init(id: "@alice:server.com", displayName: "alice"),
+                                                  content: .init(body: "Public body"),
+                                                  properties: .init(isPrivacyControlled: false))
+
+        let timelineController = MockTimelineController(timelineItems: [privacyLocationItem, normalLocationItem, privacyTextItem, normalTextItem])
+        let handler = TimelineInteractionHandler(roomProxy: JoinedRoomProxyMock(.init(name: "")),
+                                                 timelineController: timelineController,
+                                                 userSession: UserSessionMock(.init()),
+                                                 mediaPlayerProvider: MediaPlayerProviderMock(),
+                                                 voiceMessageRecorder: VoiceMessageRecorderMock(),
+                                                 userIndicatorController: UserIndicatorControllerMock.default,
+                                                 appMediator: AppMediatorMock.default,
+                                                 appSettings: ServiceLocator.shared.settings,
+                                                 analyticsService: ServiceLocator.shared.analytics,
+                                                 emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings),
+                                                 linkMetadataProvider: LinkMetadataProvider(),
+                                                 timelineControllerFactory: TimelineControllerFactoryMock(.init()))
+
+        let privacyTapAction = await handler.processItemTap(privacyLocationItem)
+        guard case .displayLocation(let privacyLocationData) = privacyTapAction else {
+            Issue.record("Expected displayLocation for privacy location item")
+            return
+        }
+        #expect(privacyLocationData.isPrivacyControlled)
+        let privacyLocationViewState = LocationSharingScreenViewState(interactionMode: .viewStatic(privacyLocationData),
+                                                                      mapURLBuilder: ServiceLocator.shared.settings.mapTilerConfiguration,
+                                                                      ownUserID: "@me:server.com")
+        #expect(!privacyLocationViewState.canShareLocation)
+
+        let normalTapAction = await handler.processItemTap(normalLocationItem)
+        guard case .displayLocation(let normalLocationData) = normalTapAction else {
+            Issue.record("Expected displayLocation for normal location item")
+            return
+        }
+        #expect(!normalLocationData.isPrivacyControlled)
+        let normalLocationViewState = LocationSharingScreenViewState(interactionMode: .viewStatic(normalLocationData),
+                                                                     mapURLBuilder: ServiceLocator.shared.settings.mapTilerConfiguration,
+                                                                     ownUserID: "@me:server.com")
+        #expect(normalLocationViewState.canShareLocation)
+
+        var translatedTexts = [String]()
+        let cancellable = handler.actions.sink { action in
+            if case .showTranslation(let text) = action {
+                translatedTexts.append(text)
+            }
+        }
+        handler.handleTimelineItemMenuAction(.translate, itemID: privacyTextItem.id)
+        handler.handleTimelineItemMenuAction(.translate, itemID: normalTextItem.id)
+        #expect(translatedTexts == ["Public body"])
+        withExtendedLifetime(cancellable) { }
+    }
     
     @Test
     mutating func centerOnUserWithoutAuthorization() {

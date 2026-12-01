@@ -95,6 +95,20 @@ struct CallAudioSessionControllerTests {
     }
 
     @Test
+    func deactivateAfterCallStillRestoresAmbientCategoryWhenDisablingHapticsThrows() throws {
+        controller.activateForCall(voiceOnly: true)
+        audioSessionMock.setAllowHapticsAndSystemSoundsDuringRecordingThrowableError = NSError(domain: "CallAudioSessionControllerTests", code: 1)
+
+        controller.deactivateAfterCall()
+
+        #expect(audioSessionMock.setCategoryModeOptionsCallsCount == 2)
+        let restored = try #require(audioSessionMock.setCategoryModeOptionsReceivedArguments)
+        #expect(restored.category == .ambient)
+        #expect(restored.mode == .default)
+        #expect(restored.options == [])
+    }
+
+    @Test
     func deactivateAfterCallWhenIdleDoesNotModifyAudioCategory() {
         controller.deactivateAfterCall()
 

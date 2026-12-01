@@ -37,7 +37,9 @@ struct LocationRoomTimelineView: View {
             .aspectRatio(mapAspectRatio, contentMode: .fit)
             .clipped()
         } else {
-            FormattedBodyText(text: timelineItem.body, additionalWhitespacesCount: timelineItem.additionalWhitespaces())
+            FormattedBodyText(text: timelineItem.body,
+                              additionalWhitespacesCount: timelineItem.additionalWhitespaces(),
+                              isCopyAllowed: !timelineItem.properties.isPrivacyControlled)
         }
     }
 

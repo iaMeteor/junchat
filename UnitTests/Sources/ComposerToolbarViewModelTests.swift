@@ -48,6 +48,143 @@ final class ComposerToolbarViewModelTests {
         viewModel.process(timelineAction: .clear)
         #expect(viewModel.state.composerMode == .default)
     }
+
+    @Test
+    func clearIfMatchingOnlyClearsUnmodifiedDraftAndUpdatesPendingSendState() {
+        viewModel.context.composerFormattingEnabled = false
+        viewModel.context.plainComposerText = NSAttributedString(string: "hello")
+        let draft = TimelineComposerDraftSnapshot(plain: "hello", html: nil, mode: .default)
+
+        viewModel.process(timelineAction: .setPendingSendDraft(draft))
+        #expect(viewModel.state.isPendingSend)
+        #expect(viewModel.state.sendButtonDisabled)
+
+        // Modifying text unlocks send and prevents clearing the modified text.
+        viewModel.context.plainComposerText = NSAttributedString(string: "hello world")
+        #expect(!viewModel.state.isPendingSend)
+        #expect(!viewModel.state.sendButtonDisabled)
+
+        viewModel.process(timelineAction: .clearIfMatching(draft))
+        #expect(viewModel.context.plainComposerText.string == "hello world")
+        #expect(viewModel.state.pendingSendDraft == nil)
+
+        // Matching draft clears cleanly.
+        let updatedDraft = TimelineComposerDraftSnapshot(plain: "hello world", html: nil, mode: .default)
+        viewModel.process(timelineAction: .setPendingSendDraft(updatedDraft))
+        #expect(viewModel.state.isPendingSend)
+        viewModel.process(timelineAction: .clearIfMatching(updatedDraft))
+        #expect(viewModel.context.plainComposerText.string.isEmpty)
+        #expect(viewModel.state.pendingSendDraft == nil)
+    }
+
+    @Test
+    func rapidDoubleTapDuringPrivacyAuthorityWindowSendsOnlyOnce() async throws {
+        let recorder = PrivacyModeSendOrderRecorder()
+        let privacyModeService = LifecyclePrivacyModeService(recorder: recorder)
+        let timelineController = PrivacyModeSendOrderTimelineController(recorder: recorder)
+        let roomProxy = JoinedRoomProxyMock(.init(name: ""))
+        let userSession = UserSessionMock(.init(clientProxy: ClientProxyMock(.init()),
+                                                privacyModeService: privacyModeService))
+        let timelineViewModel = TimelineViewModel(roomProxy: roomProxy,
+                                                  timelineController: timelineController,
+                                                  userSession: userSession,
+                                                  mediaPlayerProvider: MediaPlayerProviderMock(),
+                                                  userIndicatorController: UserIndicatorControllerMock.default,
+                                                  appMediator: AppMediatorMock.default,
+                                                  appSettings: appSettings,
+                                                  analyticsService: ServiceLocator.shared.analytics,
+                                                  emojiProvider: EmojiProvider(appSettings: appSettings),
+                                                  linkMetadataProvider: LinkMetadataProvider(),
+                                                  timelineControllerFactory: TimelineControllerFactoryMock(.init()))
+        var bridgeCancellables = Set<AnyCancellable>()
+        timelineViewModel.actions.sink { [weak self] action in
+            if case .composer(let composerAction) = action {
+                self?.viewModel.process(timelineAction: composerAction)
+            }
+        }
+        .store(in: &bridgeCancellables)
+        viewModel.actions.sink { action in
+            timelineViewModel.process(composerAction: action)
+        }
+        .store(in: &bridgeCancellables)
+
+        viewModel.context.composerFormattingEnabled = false
+        viewModel.context.plainComposerText = NSAttributedString(string: "hello")
+
+        // Rapid double-tap through the composer plus an extra direct duplicate send into TimelineViewModel.
+        viewModel.process(viewAction: .sendMessage)
+        #expect(viewModel.state.sendButtonDisabled)
+        viewModel.process(viewAction: .sendMessage)
+        timelineViewModel.process(composerAction: .sendMessage(plain: "hello",
+                                                               html: nil,
+                                                               mode: .default,
+                                                               intentionalMentions: .init(userIDs: [], atRoom: false)))
+
+        try await privacyModeService.waitUntilLoadCount(1)
+        await privacyModeService.completeLoads()
+        try await recorder.waitForEventCount(3)
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(await recorder.events == ["load-start", "load-completed", "send"])
+        #expect(timelineController.timelineItems.count == 1)
+        #expect(viewModel.context.plainComposerText.string.isEmpty)
+        #expect(!viewModel.state.isPendingSend)
+        withExtendedLifetime(bridgeCancellables) { }
+    }
+
+    @Test
+    func concurrentEditingDuringPrivacyAuthorityWindowPreservesUserEditsAndReenablesSend() async throws {
+        let recorder = PrivacyModeSendOrderRecorder()
+        let privacyModeService = LifecyclePrivacyModeService(recorder: recorder)
+        let timelineController = PrivacyModeSendOrderTimelineController(recorder: recorder)
+        let roomProxy = JoinedRoomProxyMock(.init(name: ""))
+        let userSession = UserSessionMock(.init(clientProxy: ClientProxyMock(.init()),
+                                                privacyModeService: privacyModeService))
+        let timelineViewModel = TimelineViewModel(roomProxy: roomProxy,
+                                                  timelineController: timelineController,
+                                                  userSession: userSession,
+                                                  mediaPlayerProvider: MediaPlayerProviderMock(),
+                                                  userIndicatorController: UserIndicatorControllerMock.default,
+                                                  appMediator: AppMediatorMock.default,
+                                                  appSettings: appSettings,
+                                                  analyticsService: ServiceLocator.shared.analytics,
+                                                  emojiProvider: EmojiProvider(appSettings: appSettings),
+                                                  linkMetadataProvider: LinkMetadataProvider(),
+                                                  timelineControllerFactory: TimelineControllerFactoryMock(.init()))
+        var bridgeCancellables = Set<AnyCancellable>()
+        timelineViewModel.actions.sink { [weak self] action in
+            if case .composer(let composerAction) = action {
+                self?.viewModel.process(timelineAction: composerAction)
+            }
+        }
+        .store(in: &bridgeCancellables)
+        viewModel.actions.sink { action in
+            timelineViewModel.process(composerAction: action)
+        }
+        .store(in: &bridgeCancellables)
+
+        viewModel.context.composerFormattingEnabled = false
+        viewModel.context.plainComposerText = NSAttributedString(string: "hello")
+        viewModel.process(viewAction: .sendMessage)
+
+        try await privacyModeService.waitUntilLoadCount(1)
+        #expect(viewModel.state.sendButtonDisabled)
+
+        // User edits the composer during the 1s privacy-authority window.
+        viewModel.context.plainComposerText = NSAttributedString(string: "hello world")
+        #expect(!viewModel.state.sendButtonDisabled)
+
+        await privacyModeService.completeLoads()
+        try await recorder.waitForEventCount(3)
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(await recorder.events == ["load-start", "load-completed", "send"])
+        #expect(timelineController.timelineItems.count == 1)
+        #expect((timelineController.timelineItems.first as? TextRoomTimelineItem)?.body == "hello")
+        #expect(viewModel.context.plainComposerText.string == "hello world")
+        #expect(!viewModel.state.sendButtonDisabled)
+        withExtendedLifetime(bridgeCancellables) { }
+    }
     
     @Test
     func composerModeIsPublished() async throws {

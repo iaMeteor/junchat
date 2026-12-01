@@ -45,14 +45,14 @@ struct StaticLocationSheet: View {
                                      kind: .static(isUserLocation: location.kind == .sender,
                                                    timestamp: location.timestamp),
                                      mediaProvider: context.mediaProvider,
-                                     onShare: {
+                                     onShare: location.isPrivacyControlled ? nil : {
                                          context.sharedAnnotation = context.viewState.annotations.first
                                      },
                                      onStop: nil)
                 }
             }
         }
-        .popover(item: $context.sharedAnnotation) { annotation in
+        .popover(item: context.viewState.canShareLocation ? $context.sharedAnnotation : .constant(nil)) { annotation in
             LocationShareSheet(annotation: annotation)
         }
     }

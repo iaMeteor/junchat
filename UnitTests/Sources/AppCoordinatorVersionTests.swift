@@ -2,6 +2,7 @@
 // Copyright 2026 Wenyidao Technology (Guangzhou) Co., Ltd.
 //
 
+import Combine
 @testable import ElementX
 import Testing
 
@@ -146,5 +147,102 @@ struct AppSignOutCoordinatorTests {
         stateMachine.processEvent(.completedSigningOut)
         #expect(stateMachine.state == .signedOut)
         #expect(completedDisableAppLock == true)
+    }
+
+    @Test(arguments: [false, true])
+    func completeLogoutWithoutActiveSessionForSoftLogoutTransitionsToSignedOutWithoutCrashing(disableAppLock: Bool) async {
+        let stateMachine = AppCoordinatorStateMachine()
+        stateMachine.processEvent(.startWithAuthentication)
+        stateMachine.processEvent(.signOut(isSoft: true, disableAppLock: disableAppLock))
+        #expect(stateMachine.state == .signingOut(isSoft: true, disableAppLock: disableAppLock))
+
+        var didEnterSoftLogout = false
+        var completedWithDisableAppLock: Bool?
+        stateMachine.addTransitionHandler { context in
+            switch (context.fromState, context.event, context.toState) {
+            case (_, .showSoftLogout, .softLogout):
+                didEnterSoftLogout = true
+            case (.signingOut(_, let resolvedDisableAppLock), .completedSigningOut, .signedOut):
+                completedWithDisableAppLock = resolvedDisableAppLock
+            default:
+                break
+            }
+        }
+
+        let coordinator = AppSignOutCoordinator(stateMachine: stateMachine,
+                                                hasActiveSession: { false },
+                                                disableOwnAccountForEmergencyPIN: { .success(()) })
+
+        coordinator.completeLogoutWithoutActiveSession(isSoft: true)
+        for _ in 0..<20 where stateMachine.state != .signedOut {
+            await Task.yield()
+        }
+
+        #expect(!didEnterSoftLogout)
+        #expect(stateMachine.state == .signedOut)
+        #expect(completedWithDisableAppLock == disableAppLock)
+    }
+
+    @Test
+    func tearDownUserSessionObserverCancelsAuthErrorCallbacksAndIgnoresNoSessionAuthError() async throws {
+        let stateMachine = AppCoordinatorStateMachine()
+        stateMachine.processEvent(.startWithAuthentication)
+        stateMachine.processEvent(.createdUserSession)
+        #expect(stateMachine.state == .signedIn)
+
+        var hasActiveSession = true
+        let coordinator = AppSignOutCoordinator(stateMachine: stateMachine,
+                                                hasActiveSession: { hasActiveSession },
+                                                disableOwnAccountForEmergencyPIN: { .success(()) })
+        let callbacks = PassthroughSubject<UserSessionCallback, Never>()
+        coordinator.observeUserSession(callbacks.eraseToAnyPublisher())
+        #expect(coordinator.userSessionObserver != nil)
+
+        // Simulate tearDownUserSession(): cancel observer before clearing userSession.
+        coordinator.tearDownUserSessionObserver()
+        #expect(coordinator.userSessionObserver == nil)
+
+        // Late auth error after observer teardown must not transition the state machine.
+        callbacks.send(.didReceiveAuthError(isSoftLogout: true))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(stateMachine.state == .signedIn)
+
+        // Even if an auth error was already queued on DispatchQueue.main before userSession became nil,
+        // handleAuthError returns early when no active session exists.
+        hasActiveSession = false
+        coordinator.handleAuthError(isSoftLogout: true)
+        coordinator.handleAuthError(isSoftLogout: false)
+        #expect(stateMachine.state == .signedIn)
+    }
+
+    @Test
+    func userInitiatedLogoutIsSuppressedWhileEmergencyDisableIsInProgress() async {
+        let stateMachine = AppCoordinatorStateMachine()
+        stateMachine.processEvent(.startWithAuthentication)
+        stateMachine.processEvent(.createdUserSession)
+
+        var resumeDisable: CheckedContinuation<Void, Never>?
+        var disableStarted = false
+        let coordinator = AppSignOutCoordinator(stateMachine: stateMachine,
+                                                hasActiveSession: { true },
+                                                disableOwnAccountForEmergencyPIN: {
+                                                    disableStarted = true
+                                                    await withCheckedContinuation { resumeDisable = $0 }
+                                                    return .success(())
+                                                })
+
+        let emergencyTask = coordinator.handleEmergencyDisableAndForceLogout()
+        for _ in 0..<20 where !disableStarted {
+            await Task.yield()
+        }
+        #expect(disableStarted)
+
+        // SoftLogoutScreen `.clearAllData` routes through `handleUserInitiatedLogout()`.
+        coordinator.handleUserInitiatedLogout()
+        #expect(stateMachine.state == .signedIn)
+
+        resumeDisable?.resume()
+        await emergencyTask.value
+        #expect(stateMachine.state == .signingOut(isSoft: false, disableAppLock: true))
     }
 }

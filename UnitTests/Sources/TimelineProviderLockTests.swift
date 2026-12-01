@@ -1151,6 +1151,42 @@ extension TimelineViewModelTests {
     }
 
     @Test
+    func queuedDirectForwardIsSuppressedAcrossProviderSwap() async throws {
+        let item = makeProviderLockItem(eventID: "cross-provider-forward-item")
+        let timelineController = MockTimelineController(timelineItems: [item])
+        let viewModel = makeProviderLockViewModel(timelineController: timelineController)
+
+        // Start a build on the current provider so direct forward queues `pendingDirectForwardItemID`.
+        timelineController.isTimelineItemsBuildInProgress = true
+        timelineController.timelineItemsGeneration = 1
+
+        var forwardedItemIDs = [TimelineItemIdentifier]()
+        let cancellable = viewModel.actions.sink { action in
+            if case .displayMessageForwarding(let forwardingBatch) = action {
+                forwardedItemIDs.append(contentsOf: forwardingBatch.items.map(\.id))
+            }
+        }
+
+        viewModel.process(viewAction: .handleTimelineItemMenuAction(itemID: item.id, action: .forward(itemID: item.id)))
+        await Task.yield()
+
+        // Swap to a new provider generation before the timeline settles, even if the item ID matches.
+        let replacementProviderGeneration = timelineController.activeProviderGeneration + 1
+        timelineController.activeProviderGeneration = replacementProviderGeneration
+        timelineController.timelineItemsProviderGeneration = replacementProviderGeneration
+        timelineController.timelineItemsGeneration = 2
+        timelineController.isTimelineItemsBuildInProgress = false
+        timelineController.callbacks.send(.updatedTimelineItems(timelineItems: [item],
+                                                                isSwitchingTimelines: true,
+                                                                providerGeneration: replacementProviderGeneration,
+                                                                timelineItemsGeneration: timelineController.timelineItemsGeneration))
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(forwardedItemIDs.isEmpty)
+        withExtendedLifetime(cancellable) { }
+    }
+
+    @Test
     func selectedLocalEchoReconcilesToRemoteIdentityAndCapabilities() async throws {
         let uniqueID = TimelineItemIdentifier.UniqueID("local-echo")
         let localItem = makeProviderLockItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .transactionID("transaction")),
@@ -1464,8 +1500,11 @@ extension TimelineViewModelTests {
                                                               timelineControllerFactory: TimelineControllerFactoryMock(.init()))
         var composerClearCount = 0
         let cancellable = viewModel?.actions.sink { action in
-            if case .composer(action: .clear) = action {
+            switch action {
+            case .composer(action: .clear), .composer(action: .clearIfMatching):
                 composerClearCount += 1
+            default:
+                break
             }
         }
 
@@ -1507,10 +1546,10 @@ extension TimelineViewModelTests {
                                           emojiProvider: EmojiProvider(appSettings: ServiceLocator.shared.settings),
                                           linkMetadataProvider: LinkMetadataProvider(),
                                           timelineControllerFactory: TimelineControllerFactoryMock(.init()))
-        var composerClearCount = 0
+        var clearedDrafts = [TimelineComposerDraftSnapshot]()
         let cancellable = viewModel.actions.sink { action in
-            if case .composer(action: .clear) = action {
-                composerClearCount += 1
+            if case .composer(action: .clearIfMatching(let draft)) = action {
+                clearedDrafts.append(draft)
             }
         }
 
@@ -1519,12 +1558,12 @@ extension TimelineViewModelTests {
                                                        mode: .default,
                                                        intentionalMentions: .init(userIDs: [], atRoom: false)))
         try await privacyModeService.waitUntilLoadCount(1)
-        #expect(composerClearCount == 0)
+        #expect(clearedDrafts.isEmpty)
 
         await privacyModeService.completeLoads()
         try await recorder.waitForEventCount(3)
 
-        #expect(composerClearCount == 1)
+        #expect(clearedDrafts == [.init(plain: "committed message", html: nil, mode: .default)])
         #expect(await recorder.events == ["load-start", "load-completed", "send"])
         #expect(timelineController.timelineItems.count == 1)
         withExtendedLifetime(cancellable) { }

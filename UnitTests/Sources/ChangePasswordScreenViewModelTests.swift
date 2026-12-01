@@ -130,6 +130,40 @@ struct JunchatPasswordChangeClientTests {
         #expect(bodyString.contains("uia-session-123"))
     }
 
+    @Test
+    func uiaFollowUpServerErrorReturnsInvalidResponseInsteadOfForbiddenAccess() async {
+        let host = "password-uia-500-\(UUID().uuidString.lowercased()).example.org"
+        var requestCount = 0
+        PasswordChangeStubURLProtocol.register(host: host) { request in
+            requestCount += 1
+            let url = try #require(request.url)
+            if requestCount == 1 {
+                let response = try #require(HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: nil))
+                return (Data(#"{"session":"uia-session-500"}"#.utf8), response)
+            }
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: nil))
+            return (Data(#"{"errcode":"M_UNKNOWN"}"#.utf8), response)
+        }
+        defer { PasswordChangeStubURLProtocol.unregister(host: host) }
+
+        let session = makeStubURLSession()
+        defer { session.invalidateAndCancel() }
+        let client = JunchatPasswordChangeClient(urlSession: session)
+
+        let result = await client.changePassword(homeserverURL: "https://\(host)",
+                                                 userID: "@alice:example.org",
+                                                 accessToken: "token",
+                                                 oldPassword: "old-password",
+                                                 newPassword: "new-password",
+                                                 logoutDevices: false)
+
+        guard case .failure(.invalidResponse) = result else {
+            Issue.record("Expected UIA follow-up HTTP 500 to return .invalidResponse, got \(result)")
+            return
+        }
+        #expect(requestCount == 2)
+    }
+
     private func makeStubURLSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [PasswordChangeStubURLProtocol.self]

@@ -98,6 +98,15 @@ struct LocationSharingScreenViewState: BindableState {
     func isOwnUser(_ userID: String) -> Bool {
         userID == ownUserID
     }
+
+    var canShareLocation: Bool {
+        switch interactionMode {
+        case .viewStatic(let location):
+            !location.isPrivacyControlled
+        case .picker, .viewLive:
+            true
+        }
+    }
     
     var bindings = LocationSharingScreenBindings(showsUserLocationMode: .hide)
  

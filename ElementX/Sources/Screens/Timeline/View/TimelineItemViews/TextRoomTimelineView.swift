@@ -104,11 +104,13 @@ struct TextRoomTimelineView: View, TextBasedRoomTimelineViewProtocol {
         if let attributedString = timelineItem.content.formattedBody {
             FormattedBodyText(attributedString: attributedString,
                               additionalWhitespacesCount: timelineItem.additionalWhitespaces(),
-                              boostFontSize: timelineItem.shouldBoost)
+                              boostFontSize: timelineItem.shouldBoost,
+                              isCopyAllowed: !timelineItem.properties.isPrivacyControlled)
         } else {
             FormattedBodyText(text: timelineItem.body,
                               additionalWhitespacesCount: timelineItem.additionalWhitespaces(),
-                              boostFontSize: timelineItem.shouldBoost)
+                              boostFontSize: timelineItem.shouldBoost,
+                              isCopyAllowed: !timelineItem.properties.isPrivacyControlled)
         }
     }
 

@@ -92,12 +92,20 @@ enum TimelineViewAction {
     case displayPredecessorRoom
 }
 
-enum TimelineComposerAction {
+struct TimelineComposerDraftSnapshot: Equatable {
+    let plain: String
+    let html: String?
+    let mode: ComposerMode
+}
+
+enum TimelineComposerAction: Equatable {
     case setMode(mode: ComposerMode)
     case setText(plainText: String, htmlText: String?)
     case setFocus
     case removeFocus
     case clear
+    case clearIfMatching(TimelineComposerDraftSnapshot)
+    case setPendingSendDraft(TimelineComposerDraftSnapshot?)
 }
 
 struct TimelineViewState: BindableState {

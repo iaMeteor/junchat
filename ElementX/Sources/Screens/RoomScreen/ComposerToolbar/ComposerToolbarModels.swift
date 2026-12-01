@@ -76,6 +76,9 @@ struct ComposerToolbarViewState: BindableState {
     var composerEmpty = true
     /// Could be false if sending is disabled in the room
     var canSend = true
+    /// Tracks a draft currently awaiting privacy-mode send authority resolution so rapid
+    /// duplicate taps on the unchanged draft are suppressed without blocking concurrent edits.
+    var pendingSendDraft: TimelineComposerDraftSnapshot?
     var suggestions: [SuggestionItem] = []
     var audioPlayerState: AudioPlayerState
     var audioRecorderState: AudioRecorderState
@@ -119,8 +122,84 @@ struct ComposerToolbarViewState: BindableState {
         composerMode.isEdit ? L10n.actionConfirm : L10n.actionSend
     }
     
+    var isPendingSend: Bool {
+        guard let pendingSendDraft else {
+            return false
+        }
+        return currentCommittedDraft == pendingSendDraft
+    }
+
+    var currentCommittedDraft: TimelineComposerDraftSnapshot {
+        let plain: String
+        let rawHTML: String?
+        if bindings.composerFormattingEnabled {
+            plain = wysiwygViewModel.content.markdown
+            rawHTML = wysiwygViewModel.content.html
+        } else {
+            plain = plainComposerContent.text
+            rawHTML = nil
+        }
+
+        let linkPresentation = JunchatShareCard.parse(body: plain) == nil ? .card : bindings.linkPresentation
+        let formattedBody = JunchatLinkPresentation.formattedBody(plain: plain,
+                                                                  html: rawHTML,
+                                                                  presentation: linkPresentation)
+        return .init(plain: plain, html: formattedBody, mode: composerMode)
+    }
+
+    var plainComposerContent: PlainComposerContent {
+        let attributedString = NSMutableAttributedString(attributedString: bindings.plainComposerText)
+
+        var shouldMakeAnotherPass = false
+        var userIDs = Set<String>()
+        var containsAtRoom = false
+
+        repeat { // Don't enumerate and mutate at the same time, big no no
+            shouldMakeAnotherPass = false
+            attributedString.enumerateAttribute(.link, in: .init(location: 0, length: attributedString.length), options: []) { value, range, stop in
+                guard let value else { return }
+                shouldMakeAnotherPass = true
+
+                // Remove the attribute so it doesn't get inherited by the new string
+                attributedString.removeAttribute(.link, range: range)
+
+                if let userID = attributedString.attribute(.MatrixUserID, at: range.location, effectiveRange: nil) as? String {
+                    let displayName = attributedString.attribute(.MatrixUserDisplayName, at: range.location, effectiveRange: nil)
+                    attributedString.replaceCharacters(in: range, with: "[\(displayName ?? userID)](\(value))")
+                    userIDs.insert(userID)
+                    stop.pointee = true
+                } else if let roomAlias = attributedString.attribute(.MatrixRoomAlias, at: range.location, effectiveRange: nil) as? String {
+                    let displayName = attributedString.attribute(.MatrixRoomDisplayName, at: range.location, effectiveRange: nil)
+                    attributedString.replaceCharacters(in: range, with: "[\(displayName ?? roomAlias)](\(value))")
+                    stop.pointee = true
+                } else {
+                    return
+                }
+            }
+        } while shouldMakeAnotherPass
+
+        repeat {
+            shouldMakeAnotherPass = false
+            attributedString.enumerateAttribute(.MatrixAllUsersMention, in: .init(location: 0, length: attributedString.length), options: []) { value, range, stop in
+                guard value != nil else { return }
+
+                shouldMakeAnotherPass = true
+
+                // Remove the attribute so it doesn't get inherited by the new string
+                attributedString.removeAttribute(.MatrixAllUsersMention, range: range)
+
+                attributedString.replaceCharacters(in: range, with: PillUtilities.atRoom)
+                containsAtRoom = true
+
+                stop.pointee = true
+            }
+        } while shouldMakeAnotherPass
+
+        return .init(text: attributedString.string, mentionedUserIDs: userIDs, containsAtRoomMention: containsAtRoom)
+    }
+
     var sendButtonDisabled: Bool {
-        if !canSend {
+        if !canSend || isPendingSend {
             return true
         }
         
@@ -152,6 +231,12 @@ struct ComposerToolbarViewState: BindableState {
         let text = bindings.composerFormattingEnabled ? wysiwygViewModel.content.markdown : bindings.plainComposerText.string
         return JunchatShareCard.parse(body: text) != nil
     }
+}
+
+struct PlainComposerContent {
+    let text: String
+    let mentionedUserIDs: Set<String>
+    let containsAtRoomMention: Bool
 }
 
 struct ComposerToolbarViewStateBindings {

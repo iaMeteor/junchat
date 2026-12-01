@@ -203,7 +203,8 @@ class TimelineInteractionHandler {
         case .save:
             break // Handled inline in the media preview screen.
         case .translate:
-            guard let messageTimelineItem = timelineItem as? EventBasedMessageTimelineItemProtocol else { return }
+            guard !eventTimelineItem.properties.isPrivacyControlled,
+                  let messageTimelineItem = timelineItem as? EventBasedMessageTimelineItemProtocol else { return }
             actionsSubject.send(.showTranslation(text: messageTimelineItem.body))
         }
         
@@ -538,7 +539,8 @@ class TimelineInteractionHandler {
             return .displayLocation(.init(sender: item.sender,
                                           geoURI: geoURI,
                                           kind: item.content.kind,
-                                          timestamp: item.timestamp))
+                                          timestamp: item.timestamp,
+                                          isPrivacyControlled: item.properties.isPrivacyControlled))
         case let item as LiveLocationRoomTimelineItem:
             guard let geoURI = item.content.lastGeoURI else { return .none }
             let initialLiveLocationShare = LiveLocationShare(userID: item.sender.id,

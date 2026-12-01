@@ -907,6 +907,82 @@ extension TimelineMediaPreviewViewModelTests {
         return (Self.makeImageItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("requested-event"))),
                 Self.makeImageItem(id: .event(uniqueID: uniqueID, eventOrTransactionID: .eventID("other-event"))))
     }
+
+    @Test
+    func privacyControlledMediaPreviewSuppressesQuickLookShareChromeAndExports() {
+        let privacyImage = ImageRoomTimelineItem(id: .event(uniqueID: .init("privacy-preview"),
+                                                            eventOrTransactionID: .eventID("$privacy-preview")),
+                                                 timestamp: .mock,
+                                                 isOutgoing: false,
+                                                 isEditable: false,
+                                                 canBeRepliedTo: true,
+                                                 sender: .init(id: "@alice:server.com", displayName: "Alice"),
+                                                 content: .init(filename: "secret.jpeg",
+                                                                caption: "Secret caption",
+                                                                imageInfo: .mockImage,
+                                                                thumbnailInfo: .mockThumbnail,
+                                                                contentType: .jpeg),
+                                                 properties: .init(isPrivacyControlled: true))
+        let controllerTimeline = MockTimelineController(timelineKind: .media(.roomScreenLive), timelineItems: [privacyImage])
+        let previewVM = TimelineMediaPreviewViewModel(initialItem: privacyImage,
+                                                      timelineViewModel: TimelineViewModel.mock(timelineKind: .media(.roomScreenLive),
+                                                                                                timelineController: controllerTimeline),
+                                                      mediaProvider: MediaProviderMock(configuration: .init()),
+                                                      photoLibraryManager: PhotoLibraryManagerMock(.init()),
+                                                      userIndicatorController: UserIndicatorControllerMock(),
+                                                      appMediator: AppMediatorMock())
+        let controller = TimelineMediaPreviewController(context: previewVM.context)
+        #expect(controller.isCurrentItemPrivacyControlled)
+        #expect(!controller.canPerformAction(#selector(UIResponderStandardEditActions.copy(_:)), withSender: nil))
+        #expect(TimelineMediaPreviewController.isBlockedPrivacyExportViewController(UIActivityViewController(activityItems: ["secret"], applicationActivities: nil)))
+
+        let navigationBar = UINavigationBar()
+        let topItem = UINavigationItem()
+        let doneButton = UIBarButtonItem(barButtonSystemItem: .done, target: nil, action: nil)
+        let shareButton = UIBarButtonItem(barButtonSystemItem: .action, target: nil, action: Selector(("actionButtonTapped:")))
+        let menuButton = UIBarButtonItem(title: "More", menu: UIMenu(children: []))
+        topItem.rightBarButtonItems = [doneButton, shareButton, menuButton]
+        navigationBar.items = [topItem]
+
+        let bottomBarContainer = UIView()
+        let toolbar = UIToolbar()
+        let toolbarShareItem = UIBarButtonItem(barButtonSystemItem: .action, target: nil, action: Selector(("actionButtonTapped:")))
+        toolbar.items = [toolbarShareItem]
+
+        controller.applyPrivacyChromePolicy(isPrivacyControlled: true,
+                                            navigationBar: navigationBar,
+                                            bottomBarContainer: bottomBarContainer,
+                                            toolbars: [toolbar])
+
+        #expect(!doneButton.isHidden)
+        #expect(doneButton.isEnabled)
+        #expect(topItem.leftBarButtonItem?.customView != nil)
+        #expect(shareButton.isHidden)
+        #expect(!shareButton.isEnabled)
+        #expect(menuButton.isHidden)
+        #expect(!menuButton.isEnabled)
+        #expect(bottomBarContainer.isHidden)
+        #expect(!bottomBarContainer.isUserInteractionEnabled)
+        #expect(toolbar.isHidden)
+        #expect(toolbarShareItem.isHidden)
+        #expect(!toolbarShareItem.isEnabled)
+
+        // Swiping to a non-privacy item restores the previously suppressed chrome.
+        controller.applyPrivacyChromePolicy(isPrivacyControlled: false,
+                                            navigationBar: navigationBar,
+                                            bottomBarContainer: bottomBarContainer,
+                                            toolbars: [toolbar])
+
+        #expect(!shareButton.isHidden)
+        #expect(shareButton.isEnabled)
+        #expect(!menuButton.isHidden)
+        #expect(menuButton.isEnabled)
+        #expect(!bottomBarContainer.isHidden)
+        #expect(bottomBarContainer.isUserInteractionEnabled)
+        #expect(!toolbar.isHidden)
+        #expect(!toolbarShareItem.isHidden)
+        #expect(toolbarShareItem.isEnabled)
+    }
 }
 
 private struct MediaEventsTimelineTestSetup {

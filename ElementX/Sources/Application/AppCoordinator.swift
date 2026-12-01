@@ -45,7 +45,6 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
     private var userSessionFlowCoordinator: UserSessionFlowCoordinator?
     private var softLogoutCoordinator: SoftLogoutScreenCoordinator?
     private var appDelegateObserver: AnyCancellable?
-    private var userSessionObserver: AnyCancellable?
     private var clientProxyObserver: AnyCancellable?
     private var cancellables = Set<AnyCancellable>()
     
@@ -789,7 +788,7 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
                         stateMachine.processEvent(.createdUserSession)
                     case .clearAllData:
                         self.softLogoutCoordinator = nil
-                        stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: false))
+                        signOutCoordinator.handleUserInitiatedLogout()
                     }
                 }
                 .store(in: &cancellables)
@@ -910,6 +909,8 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
     
     private func tearDownUserSession() {
         ServiceLocator.shared.userIndicatorController.retractAllIndicators()
+
+        signOutCoordinator.tearDownUserSessionObserver()
         
         userSession = nil
         
@@ -965,15 +966,7 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
             fatalError("User session not setup")
         }
         
-        userSessionObserver = userSession.callbacks
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] callback in
-                guard let self else { return }
-                switch callback {
-                case .didReceiveAuthError(let isSoftLogout):
-                    signOutCoordinator.handleAuthError(isSoftLogout: isSoftLogout)
-                }
-            }
+        signOutCoordinator.observeUserSession(userSession.callbacks.eraseToAnyPublisher())
     }
     
     private func clearCache() {
@@ -1323,16 +1316,16 @@ private extension AppCoordinator {
     func completeLogoutWithoutActiveSession(isSoft: Bool) {
         // Emergency PIN (7878) or max failed PIN attempts can trigger forced sign-out when
         // app lock is still active after the user already signed out (no active session).
-        MXLog.warning("Sign-out requested without an active user session; completing cleanup without crashing")
+        // Soft-logout requests without an active session must also resolve directly to
+        // `.signedOut` because `startAuthenticationSoftLogout()` requires `userSession`.
+        MXLog.warning("Sign-out (isSoft: \(isSoft)) requested without an active user session; completing cleanup without crashing")
         callDiagnosticsCollector?.invalidate()
         windowManager.closeAllSecondaryWindows()
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         UNUserNotificationCenter.current().setBadgeCount(0)
         notificationManager.setUserSession(nil)
-        Task { @MainActor [weak self] in
-            self?.stateMachine.processEvent(isSoft ? .showSoftLogout : .completedSigningOut)
-        }
+        signOutCoordinator.completeLogoutWithoutActiveSession(isSoft: isSoft)
     }
 
     func userSessionDidChange() {
@@ -1344,7 +1337,7 @@ private extension AppCoordinator {
             MXLog.info("[JunchatCallDiagnostics] upload failed category=\(failure)")
         }
         JunchatErrorReporter.setUploader((userSession as? JunchatDiagnosticsProviding)?.junchatDiagnosticsUploader)
-        userSessionObserver?.cancel()
+        signOutCoordinator.tearDownUserSessionObserver()
         if let userSession {
             configureElementCallService()
             configureNotificationManager()
@@ -1362,6 +1355,7 @@ final class AppSignOutCoordinator {
     private let disableOwnAccountForEmergencyPIN: () async -> Result<Void, ClientProxyError>
 
     private var emergencyDisableTask: Task<Void, Never>?
+    private(set) var userSessionObserver: AnyCancellable?
 
     var isEmergencyDisableInProgress: Bool {
         emergencyDisableTask != nil
@@ -1373,6 +1367,33 @@ final class AppSignOutCoordinator {
         self.stateMachine = stateMachine
         self.hasActiveSession = hasActiveSession
         self.disableOwnAccountForEmergencyPIN = disableOwnAccountForEmergencyPIN
+    }
+
+    func observeUserSession(_ callbacks: AnyPublisher<UserSessionCallback, Never>) {
+        tearDownUserSessionObserver()
+        userSessionObserver = callbacks
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] callback in
+                guard let self else { return }
+                switch callback {
+                case .didReceiveAuthError(let isSoftLogout):
+                    handleAuthError(isSoftLogout: isSoftLogout)
+                }
+            }
+    }
+
+    func tearDownUserSessionObserver() {
+        userSessionObserver?.cancel()
+        userSessionObserver = nil
+    }
+
+    func completeLogoutWithoutActiveSession(isSoft: Bool) {
+        if isSoft {
+            MXLog.warning("Completing soft-logout transition to signedOut because no active user session exists")
+        }
+        Task { @MainActor [weak self] in
+            self?.stateMachine.processEvent(.completedSigningOut)
+        }
     }
 
     @discardableResult
@@ -1411,6 +1432,11 @@ final class AppSignOutCoordinator {
     }
 
     func handleAuthError(isSoftLogout: Bool) {
+        guard hasActiveSession() else {
+            MXLog.info("Ignoring auth-error sign-out without an active user session")
+            return
+        }
+
         if isEmergencyDisableInProgress {
             // The emergency PIN flow will issue a full forced sign-out with app lock disabled
             // as soon as account disable finishes; suppress concurrent auth-error sign-outs.

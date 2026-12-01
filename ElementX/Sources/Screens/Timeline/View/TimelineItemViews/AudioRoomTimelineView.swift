@@ -21,7 +21,8 @@ struct AudioRoomTimelineView: View {
                                          formattedCaption: timelineItem.content.formattedCaption,
                                          additionalWhitespaces: timelineItem.additionalWhitespaces(),
                                          shouldBoost: timelineItem.shouldBoost,
-                                         isAudioFile: true) {
+                                         isAudioFile: true,
+                                         isCopyAllowed: !timelineItem.properties.isPrivacyControlled) {
                 context?.send(viewAction: .mediaTapped(itemID: timelineItem.id))
             }
             .accessibilityLabel(L10n.commonAudio)

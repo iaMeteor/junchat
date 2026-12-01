@@ -275,14 +275,18 @@ final class ComposerToolbarViewModel: ComposerToolbarViewModelType, ComposerTool
         case .removeFocus:
             state.bindings.composerFocused = false
         case .clear:
-            state.bindings.linkPresentation = .card
-            if let draft = draftService.loadVolatileDraft() {
-                handleLoadDraft(draft)
-                draftService.clearVolatileDraft()
-            } else {
-                set(mode: .default)
-                set(text: "")
+            state.pendingSendDraft = nil
+            clearComposer()
+        case .clearIfMatching(let draft):
+            let shouldClear = state.currentCommittedDraft == draft
+            if state.pendingSendDraft == draft {
+                state.pendingSendDraft = nil
             }
+            if shouldClear {
+                clearComposer()
+            }
+        case .setPendingSendDraft(let draft):
+            state.pendingSendDraft = draft
         }
     }
     
@@ -409,55 +413,19 @@ final class ComposerToolbarViewModel: ComposerToolbarViewModelType, ComposerTool
         }
     }
     
-    private var plainComposerContent: PlainComposerContent {
-        let attributedString = NSMutableAttributedString(attributedString: context.plainComposerText)
+    private func clearComposer() {
+        state.bindings.linkPresentation = .card
+        if let draft = draftService.loadVolatileDraft() {
+            handleLoadDraft(draft)
+            draftService.clearVolatileDraft()
+        } else {
+            set(mode: .default)
+            set(text: "")
+        }
+    }
 
-        var shouldMakeAnotherPass = false
-        var userIDs = Set<String>()
-        var containsAtRoom = false
-        
-        repeat { // Don't enumerate and mutate at the same time, big no no
-            shouldMakeAnotherPass = false
-            attributedString.enumerateAttribute(.link, in: .init(location: 0, length: attributedString.length), options: []) { value, range, stop in
-                guard let value else { return }
-                shouldMakeAnotherPass = true
-                
-                // Remove the attribute so it doesn't get inherited by the new string
-                attributedString.removeAttribute(.link, range: range)
-                
-                if let userID = attributedString.attribute(.MatrixUserID, at: range.location, effectiveRange: nil) as? String {
-                    let displayName = attributedString.attribute(.MatrixUserDisplayName, at: range.location, effectiveRange: nil)
-                    attributedString.replaceCharacters(in: range, with: "[\(displayName ?? userID)](\(value))")
-                    userIDs.insert(userID)
-                    stop.pointee = true
-                } else if let roomAlias = attributedString.attribute(.MatrixRoomAlias, at: range.location, effectiveRange: nil) as? String {
-                    let displayName = attributedString.attribute(.MatrixRoomDisplayName, at: range.location, effectiveRange: nil)
-                    attributedString.replaceCharacters(in: range, with: "[\(displayName ?? roomAlias)](\(value))")
-                    stop.pointee = true
-                } else {
-                    return
-                }
-            }
-        } while shouldMakeAnotherPass
-        
-        repeat {
-            shouldMakeAnotherPass = false
-            attributedString.enumerateAttribute(.MatrixAllUsersMention, in: .init(location: 0, length: attributedString.length), options: []) { value, range, stop in
-                guard value != nil else { return }
-                
-                shouldMakeAnotherPass = true
-                
-                // Remove the attribute so it doesn't get inherited by the new string
-                attributedString.removeAttribute(.MatrixAllUsersMention, range: range)
-                
-                attributedString.replaceCharacters(in: range, with: PillUtilities.atRoom)
-                containsAtRoom = true
-                
-                stop.pointee = true
-            }
-        } while shouldMakeAnotherPass
-        
-        return .init(text: attributedString.string, mentionedUserIDs: userIDs, containsAtRoomMention: containsAtRoom)
+    private var plainComposerContent: PlainComposerContent {
+        state.plainComposerContent
     }
     
     private func sendPlainComposerText() {
@@ -916,12 +884,6 @@ extension ComposerToolbarViewModel {
         
         return viewModel
     }
-}
-
-private struct PlainComposerContent {
-    let text: String
-    let mentionedUserIDs: Set<String>
-    let containsAtRoomMention: Bool
 }
 
 private enum JunchatContentFilter {
