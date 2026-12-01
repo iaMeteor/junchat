@@ -1065,30 +1065,10 @@ class ClientProxy: ClientProxyProtocol {
     }
 
     func disableOwnAccountForEmergencyPIN() async -> Result<Void, ClientProxyError> {
-        do {
-            let session = try client.session()
-            let url = appSettings.pushGatewayBaseURL
-                .appending(path: "account")
-                .appending(path: "disable-self")
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-            
-            let (_, response) = try await URLSession.shared.dataWithRetry(for: request)
-            guard let httpResponse = response as? HTTPURLResponse,
-                  200..<300 ~= httpResponse.statusCode else {
-                MXLog.error("Failed disabling account with emergency PIN: invalid response \(response)")
-                return .failure(.invalidResponse)
-            }
-            
-            return .success(())
-        } catch let error as ClientProxyError {
-            return .failure(error)
-        } catch {
-            MXLog.error("Failed disabling account with emergency PIN: \(error)")
-            return .failure(.sdkError(error))
+        await JunchatEmergencyAccountDisableClient(url: appSettings.accountDisableURL) { [client] in
+            try client.session()
         }
+        .disableOwnAccount()
     }
     
     func changePassword(oldPassword: String, newPassword: String, logoutDevices: Bool) async -> Result<Void, ClientProxyError> {
@@ -1742,5 +1722,67 @@ private extension CreateRoomAccessType {
         default:
             false
         }
+    }
+}
+
+struct JunchatEmergencyAccountDisableClient {
+    let url: URL
+    let sessionProvider: @Sendable () throws -> Session
+    var send: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
+        try await Self.defaultURLSession.data(for: request)
+    }
+
+    static let defaultURLSession = makeDefaultURLSession()
+
+    static func makeDefaultURLSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 15
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        if let protocolClasses {
+            configuration.protocolClasses = protocolClasses
+        }
+        return URLSession(configuration: configuration,
+                          delegate: JunchatEmergencyAccountDisableRedirectPolicy(),
+                          delegateQueue: nil)
+    }
+
+    func disableOwnAccount() async -> Result<Void, ClientProxyError> {
+        do {
+            let session = try sessionProvider()
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+
+            let (_, response) = try await send(request)
+            guard let httpResponse = response as? HTTPURLResponse,
+                  httpResponse.url == url,
+                  200..<300 ~= httpResponse.statusCode else {
+                let statusCode = (response as? HTTPURLResponse)?.statusCode
+                MXLog.error("Failed disabling account with emergency PIN: status=\(statusCode.map(String.init) ?? "non-http") redirected=\((response as? HTTPURLResponse)?.url != url)")
+                return .failure(.invalidResponse)
+            }
+
+            return .success(())
+        } catch let error as ClientProxyError {
+            MXLog.error("Failed disabling account with emergency PIN: \(error)")
+            return .failure(error)
+        } catch {
+            MXLog.error("Failed disabling account with emergency PIN: \(error)")
+            return .failure(.sdkError(error))
+        }
+    }
+}
+
+private final class JunchatEmergencyAccountDisableRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

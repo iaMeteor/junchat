@@ -120,8 +120,8 @@ class EventTimelineItemProxy {
 
     lazy var isPrivacyControlled: Bool = {
         guard item.isRemote,
-              let latestJSON = item.lazyProvider.latestJson(),
-              let eventJSON = try? JSONDecoder().decode(PrivacyModeEventJSON.self, from: Data(latestJSON.utf8)) else {
+              let originalJSON = item.lazyProvider.debugInfo().originalJson,
+              let eventJSON = try? JSONDecoder().decode(PrivacyModeEventJSON.self, from: Data(originalJSON.utf8)) else {
             return false
         }
 

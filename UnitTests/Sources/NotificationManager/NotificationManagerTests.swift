@@ -8,6 +8,7 @@
 
 import Combine
 @testable import ElementX
+import MatrixRustSDKMocks
 import NotificationCenter
 import Testing
 
@@ -844,6 +845,69 @@ final class NotificationManagerTests {
         let response = try UNTextInputNotificationResponse.with(userInfo: [AnyHashable: Any](), actionIdentifier: UNNotificationDefaultActionIdentifier)
         await notificationManager.userNotificationCenter(UNUserNotificationCenter.current(), didReceive: response)
         #expect(notificationTappedDelegateCalled)
+    }
+
+    @Test
+    func unavailableRoomDoesNotBlockBadgeReconciliationForHealthyRooms() async {
+        let userID = clientProxy.userID
+        let ledger = appSettings.notificationBadgeRoomLedger
+        ledger.prepare(for: userID)
+        _ = ledger.reconcile(userID: userID, unreadCountsByRoom: ["healthy": 2, "broken": 3])
+
+        let healthyReadRoom = roomSummary(id: "healthy", hasUnreadMessages: false)
+        let brokenSDKRoom = RoomSDKMock()
+        brokenSDKRoom.idReturnValue = "broken"
+        let brokenRoom = RoomSummary.unavailable(room: brokenSDKRoom,
+                                                 previous: roomSummary(id: "broken", hasUnreadMessages: true, unreadNotificationsCount: 3))
+
+        await notificationManager.removeDeliveredNotificationsForFullyReadRooms([healthyReadRoom, brokenRoom], userID: userID)
+
+        #expect(notificationCenter.setBadgeCountReceivedCount == 3)
+        #expect(ledger.snapshot(for: userID)?.count == 3)
+
+        notificationCenter.setBadgeCountReceivedCount = nil
+        notificationCenter.removeDeliveredNotificationsWithIdentifiersCallsCount = 0
+        await notificationManager.removeDeliveredNotificationsForFullyReadRooms([brokenRoom], userID: userID)
+
+        #expect(notificationCenter.setBadgeCountReceivedCount == 3)
+        #expect(ledger.snapshot(for: userID)?.count == 3)
+        #expect(notificationCenter.removeDeliveredNotificationsWithIdentifiersCallsCount == 0)
+    }
+
+    @Test
+    func backgroundBadgeSnapshotWithRotatedGenerationTriggersAuthenticatedRefresh() async throws {
+        await configureOrderedManager()
+        let userID = clientProxy.userID
+        let ledger = appSettings.notificationBadgeRoomLedger
+        let initialGeneration = "16a85460-6ed5-4cf9-ae72-f53689a2f831"
+        let rotatedGeneration = "0699601a-c63e-4c0e-a2d8-0ad5d8963502"
+        _ = try ledger.reconcileServerSnapshot(serverSnapshot(revision: "5", total: 2), expectedGeneration: nil)
+        #expect(ledger.serverSnapshot(for: userID)?.generation == initialGeneration)
+
+        let rotatedServerSnapshot = try #require(NotificationBadgeServerSnapshot(payload: [
+            "badge_total": 6,
+            "junchat_badge_state": [
+                "user_id": userID,
+                "generation": rotatedGeneration,
+                "revision": "1"
+            ]
+        ]))
+        clientProxy.junchatBadgeSnapshotReturnValue = rotatedServerSnapshot
+
+        let handled = await notificationManager.handleBackgroundBadgeSnapshot([
+            "badge_total": 6,
+            "junchat_badge_state": [
+                "user_id": userID,
+                "generation": rotatedGeneration,
+                "revision": "1"
+            ]
+        ])
+
+        #expect(handled)
+        #expect(clientProxy.junchatBadgeSnapshotCalled)
+        #expect(ledger.serverSnapshot(for: userID)?.generation == rotatedGeneration)
+        #expect(ledger.serverSnapshot(for: userID)?.total == 6)
+        #expect(notificationCenter.setBadgeCountReceivedCount == 6)
     }
 }
 

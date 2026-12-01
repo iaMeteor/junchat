@@ -21,8 +21,7 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
     @MainActor private var registeredPusher: (deviceToken: Data, endpoint: URL)?
     @MainActor private var pusherRegistrationTask: Task<Bool, Never>?
     @MainActor private var pusherRegistrationID = UUID()
-    
-    private var userSession: UserSessionProtocol?
+    @MainActor private var userSession: UserSessionProtocol?
     
     private var cancellables = Set<AnyCancellable>()
     private var notificationsEnabled = false
@@ -82,15 +81,13 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
     }
     
     func requestAuthorization() {
-        guard appSettings.enableNotifications, !userSession.isNil else { return }
-        Task {
+        Task { @MainActor [weak self] in
+            guard let self, appSettings.enableNotifications, userSession != nil else { return }
             do {
                 let permissionGranted = try await notificationCenter.requestAuthorization(options: [.alert, .sound, .badge])
                 MXLog.info("Permission granted: \(permissionGranted)")
-                await MainActor.run {
-                    if permissionGranted {
-                        self.delegate?.registerForRemoteNotifications()
-                    }
+                if permissionGranted {
+                    delegate?.registerForRemoteNotifications()
                 }
             } catch {
                 MXLog.error("Request authorization failed: \(error)")
@@ -158,7 +155,7 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
 
             if let expectedUserID {
                 let authorizationStatus = await notificationCenter.authorizationStatus()
-                if userSession?.clientProxy.userID == expectedUserID,
+                if await currentUserID() == expectedUserID,
                    authorizationStatus == .authorized,
                    appSettings.enableNotifications {
                     await MainActor.run { [weak self] in
@@ -196,14 +193,14 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
     }
     
     func removeDeliveredMessageNotifications(for roomID: String) async {
-        guard let userID = userSession?.clientProxy.userID else { return }
+        guard let userID = await currentUserID() else { return }
 
         let notificationsIdentifiers = await notificationCenter
             .deliveredNotifications()
             .filter { $0.request.content.roomID == roomID }
             .map(\.request.identifier)
         guard !Task.isCancelled,
-              userSession?.clientProxy.userID == userID else {
+              await currentUserID() == userID else {
             return
         }
 
@@ -218,14 +215,16 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
     }
     
     func removeDeliveredNotificationsForFullyReadRooms(_ rooms: [RoomSummary], userID: String) async {
-        guard userSession?.clientProxy.userID == userID else { return }
-        guard rooms.allSatisfy(\.hasLoadedDetails) else {
-            // An incomplete SDK list cannot authorize clearing notifications.
+        guard await currentUserID() == userID else { return }
+        let loadedRooms = rooms.filter(\.hasLoadedDetails)
+        let unavailableRooms = rooms.filter { !$0.hasLoadedDetails }
+        if !rooms.isEmpty, loadedRooms.isEmpty {
+            // An incomplete SDK list with no loaded rooms cannot authorize clearing notifications.
             await synchronizeBadgeCountWithActiveSession()
             return
         }
 
-        let roomsToLastMessageDates = rooms
+        let roomsToLastMessageDates = loadedRooms
             .filter { $0.hasUnreadMessages == false && $0.joinRequestType?.isInvite != true }
             .reduce(into: [:]) { partialResult, roomSummary in
                 partialResult[roomSummary.id] = roomSummary.lastMessageDate
@@ -243,13 +242,13 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
             }
             .map(\.request.identifier)
         guard !Task.isCancelled,
-              userSession?.clientProxy.userID == userID else {
+              await currentUserID() == userID else {
             return
         }
 
         notificationCenter.removeDeliveredNotifications(withIdentifiers: notificationsIdentifiers)
 
-        let unreadCountsByRoom = rooms.reduce(into: [String: Int]()) { counts, room in
+        let unreadCountsByRoom = loadedRooms.reduce(into: [String: Int]()) { counts, room in
             if room.joinRequestType?.isInvite == true {
                 counts[room.id] = 1
             } else if room.unreadNotificationsCount > 0 {
@@ -259,7 +258,8 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
             }
         }
         guard appSettings.notificationBadgeRoomLedger.reconcile(userID: userID,
-                                                                unreadCountsByRoom: unreadCountsByRoom) != nil else {
+                                                                unreadCountsByRoom: unreadCountsByRoom,
+                                                                preservingRoomIDs: Set(unavailableRooms.map(\.id))) != nil else {
             return
         }
 
@@ -273,7 +273,7 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
     private func synchronizeBadgeCountWithActiveSession(shouldClearUnreconciledBadge: Bool = false) async {
         await refreshServerBadgeSnapshot()
         await synchronizeOrderedPusherRegistration()
-        guard userSession?.clientProxy.userID != nil else {
+        guard await currentUserID() != nil else {
             if shouldClearUnreconciledBadge {
                 do {
                     try await notificationCenter.setBadgeCount(0)
@@ -290,7 +290,7 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
 
         var shouldClearStaleBadge = shouldClearUnreconciledBadge
         for _ in 0..<8 {
-            let userID = userSession?.clientProxy.userID
+            let userID = await currentUserID()
             let snapshot: NotificationBadgeSnapshot?
             let badgeCount: Int
             if let userID {
@@ -317,7 +317,7 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
                 return
             }
 
-            let currentUserID = userSession?.clientProxy.userID
+            let currentUserID = await currentUserID()
             let currentSnapshot = currentUserID.flatMap { appSettings.notificationBadgeRoomLedger.snapshot(for: $0) }
             if currentUserID == userID, currentSnapshot == snapshot {
                 MXLog.info("Synchronized app badge from visible unread rooms: \(badgeCount)")
@@ -363,32 +363,64 @@ final class NotificationManager: NSObject, NotificationManagerProtocol {
     }
 
     func handleBackgroundBadgeSnapshot(_ payload: [AnyHashable: Any]) async -> Bool {
-        let ledger = appSettings.notificationBadgeRoomLedger
-        guard let snapshot = NotificationBadgeServerSnapshot(payload: payload),
-              ledger.serverSnapshot(for: snapshot.userID) != nil else { return false }
-        _ = ledger.applyNotification(userID: snapshot.userID, roomID: nil, contributesToBadge: nil,
-                                     isAuthoritative: true, serverSnapshot: snapshot, fallback: nil)
-        for _ in 0..<8 {
-            guard let current = ledger.snapshot(for: snapshot.userID) else {
-                await synchronizeBadgeCountWithActiveSession(shouldClearUnreconciledBadge: true)
-                return true
+        await withBackgroundTask(name: "JunchatBackgroundBadgeSnapshot") {
+            let ledger = appSettings.notificationBadgeRoomLedger
+            guard let snapshot = NotificationBadgeServerSnapshot(payload: payload),
+                  let existingSnapshot = ledger.serverSnapshot(for: snapshot.userID) else { return false }
+            if existingSnapshot.generation != snapshot.generation,
+               await currentUserID() == snapshot.userID {
+                await refreshServerBadgeSnapshot()
             }
-            do {
-                try await notificationCenter.setBadgeCount(current.count)
-            } catch {
-                return false
+            _ = ledger.applyNotification(userID: snapshot.userID, roomID: nil, contributesToBadge: nil,
+                                         isAuthoritative: true, serverSnapshot: snapshot, fallback: nil)
+            for _ in 0..<8 {
+                guard let current = ledger.snapshot(for: snapshot.userID) else {
+                    await synchronizeBadgeCountWithActiveSession(shouldClearUnreconciledBadge: true)
+                    return true
+                }
+                do {
+                    try await notificationCenter.setBadgeCount(current.count)
+                } catch {
+                    return false
+                }
+                if ledger.snapshot(for: snapshot.userID) == current {
+                    return true
+                }
             }
-            if ledger.snapshot(for: snapshot.userID) == current {
-                return true
-            }
+            return false
         }
-        return false
     }
 
     private func synchronizeBadgeCountAfterLifecycleChange() {
         Task { [weak self] in
-            await self?.synchronizeBadgeCountWithActiveSession()
+            guard let self else { return }
+            await withBackgroundTask(name: "JunchatLifecycleBadgeSync") {
+                await self.synchronizeBadgeCountWithActiveSession()
+            }
         }
+    }
+
+    @MainActor private func currentUserID() -> String? {
+        userSession?.clientProxy.userID
+    }
+
+    private func withBackgroundTask<T: Sendable>(name: String, operation: () async -> T) async -> T {
+        let token = await MainActor.run {
+            let token = NotificationBackgroundTaskToken()
+            let identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
+                Task { @MainActor in
+                    token.end()
+                }
+            }
+            token.set(identifier)
+            return token
+        }
+        defer {
+            Task { @MainActor in
+                token.end()
+            }
+        }
+        return await operation()
     }
     
     private func removeReceivedWhileOfflineNotification() {
@@ -568,3 +600,28 @@ extension NotificationManager: UNUserNotificationCenterDelegate {
 }
 
 extension UNUserNotificationCenter: UserNotificationCenterProtocol { }
+
+@MainActor
+private final class NotificationBackgroundTaskToken {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    private var hasEnded = false
+
+    func set(_ identifier: UIBackgroundTaskIdentifier) {
+        guard !hasEnded else {
+            if identifier != .invalid {
+                UIApplication.shared.endBackgroundTask(identifier)
+            }
+            return
+        }
+        self.identifier = identifier
+    }
+
+    func end() {
+        guard !hasEnded else { return }
+        hasEnded = true
+        guard identifier != .invalid else { return }
+        let idToEnd = identifier
+        identifier = .invalid
+        UIApplication.shared.endBackgroundTask(idToEnd)
+    }
+}

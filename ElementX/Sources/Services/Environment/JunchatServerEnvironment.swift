@@ -13,6 +13,7 @@ struct JunchatServerEnvironment: Equatable {
         case oidcRedirectURL = "JunchatOIDCRedirectURL"
         case pushGatewayBaseURL = "JunchatPushGatewayBaseURL"
         case pushGatewayNotifyURL = "JunchatPushGatewayNotifyURL"
+        case accountDisableURL = "JunchatAccountDisableURL"
         case diagnosticsEndpoint = "JunchatDiagnosticsEndpoint"
         case rageshakeEnabled = "JunchatRageshakeEnabled"
         case backgroundAppRefreshTaskIdentifier = "JunchatBackgroundAppRefreshTaskIdentifier"
@@ -22,6 +23,7 @@ struct JunchatServerEnvironment: Equatable {
                                                      oidcRedirectURL: URL(string: "https://junchat.yyzs120.cn/oidc/login")!,
                                                      pushGatewayBaseURL: URL(string: "https://sygnal-junchat.yyzs120.cn/junchat-sygnal-v2")!,
                                                      pushGatewayNotifyURL: URL(string: "https://sygnal-junchat.yyzs120.cn/_matrix/push/v1/notify?junchat-sygnal=v2&junchat-badge=messages-v1")!,
+                                                     accountDisableURL: URL(string: "https://junchat.yyzs120.cn/junchat-push/account/disable-self")!,
                                                      diagnosticsEndpoint: URL(string: "https://junchat.yyzs120.cn/junchat-errors/api/v2/uploads")!,
                                                      rageshakeEnabled: true,
                                                      backgroundAppRefreshTaskIdentifier: "com.heyujk.junchat.background.refresh")
@@ -41,6 +43,7 @@ struct JunchatServerEnvironment: Equatable {
     let oidcRedirectURL: URL
     let pushGatewayBaseURL: URL
     let pushGatewayNotifyURL: URL
+    let accountDisableURL: URL
     let diagnosticsEndpoint: URL
     let rageshakeEnabled: Bool
     let backgroundAppRefreshTaskIdentifier: String
@@ -51,6 +54,7 @@ struct JunchatServerEnvironment: Equatable {
               let oidcRedirectURL = Self.httpsURL(in: infoDictionary, for: .oidcRedirectURL),
               let pushGatewayBaseURL = Self.httpsURL(in: infoDictionary, for: .pushGatewayBaseURL),
               let pushGatewayNotifyURL = Self.pushGatewayNotifyURL(in: infoDictionary),
+              let accountDisableURL = Self.accountDisableURL(in: infoDictionary, matrixAccountProvider: matrixAccountProvider),
               let diagnosticsEndpoint = Self.httpsURL(in: infoDictionary, for: .diagnosticsEndpoint),
               let rageshakeEnabled = Self.bool(in: infoDictionary, for: .rageshakeEnabled),
               let backgroundAppRefreshTaskIdentifier = infoDictionary[InfoKey.backgroundAppRefreshTaskIdentifier.rawValue] as? String,
@@ -62,6 +66,7 @@ struct JunchatServerEnvironment: Equatable {
                   oidcRedirectURL: oidcRedirectURL,
                   pushGatewayBaseURL: pushGatewayBaseURL,
                   pushGatewayNotifyURL: pushGatewayNotifyURL,
+                  accountDisableURL: accountDisableURL,
                   diagnosticsEndpoint: diagnosticsEndpoint,
                   rageshakeEnabled: rageshakeEnabled,
                   backgroundAppRefreshTaskIdentifier: backgroundAppRefreshTaskIdentifier)
@@ -71,6 +76,7 @@ struct JunchatServerEnvironment: Equatable {
                  oidcRedirectURL: URL,
                  pushGatewayBaseURL: URL,
                  pushGatewayNotifyURL: URL,
+                 accountDisableURL: URL,
                  diagnosticsEndpoint: URL,
                  rageshakeEnabled: Bool,
                  backgroundAppRefreshTaskIdentifier: String) {
@@ -78,6 +84,7 @@ struct JunchatServerEnvironment: Equatable {
         self.oidcRedirectURL = oidcRedirectURL
         self.pushGatewayBaseURL = pushGatewayBaseURL
         self.pushGatewayNotifyURL = pushGatewayNotifyURL
+        self.accountDisableURL = accountDisableURL
         self.diagnosticsEndpoint = diagnosticsEndpoint
         self.rageshakeEnabled = rageshakeEnabled
         self.backgroundAppRefreshTaskIdentifier = backgroundAppRefreshTaskIdentifier
@@ -91,6 +98,24 @@ struct JunchatServerEnvironment: Equatable {
             return nil
         }
         return url
+    }
+
+    private static func accountDisableURL(in infoDictionary: [String: Any], matrixAccountProvider: String) -> URL? {
+        if infoDictionary[InfoKey.accountDisableURL.rawValue] != nil {
+            guard let url = httpsURL(in: infoDictionary, for: .accountDisableURL),
+                  url.path == "/junchat-push/account/disable-self",
+                  url.query == nil,
+                  url.fragment == nil else {
+                return nil
+            }
+            return url
+        }
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = matrixAccountProvider
+        components.path = "/junchat-push/account/disable-self"
+        return components.url
     }
 
     private static func pushGatewayNotifyURL(in infoDictionary: [String: Any]) -> URL? {

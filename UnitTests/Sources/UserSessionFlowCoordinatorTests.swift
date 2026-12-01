@@ -21,6 +21,7 @@ struct UserSessionFlowCoordinatorTests {
     private var userIndicatorController: UserIndicatorControllerMock!
     private let stateMachineFactory = PublishedStateMachineFactory()
     private let callScreenCoordinatorFactory = CallScreenCoordinatorTestFactory()
+    private let clock = TestDateBox()
 
     private let staticRoomListSubject = CurrentValueSubject<[RoomSummary], Never>([])
     private let ongoingCallRoomIDSubject = CurrentValueSubject<String?, Never>(nil)
@@ -90,6 +91,7 @@ struct UserSessionFlowCoordinatorTests {
                                                                 appLockService: AppLockServiceMock(),
                                                                 flowParameters: flowParameters,
                                                                 verificationPromptDecisionStore: VerificationPromptDecisionStore(userDefaults: AppSettings.sharedUserDefaults),
+                                                                now: { [clock] in clock.now },
                                                                 callScreenCoordinatorFactory: callScreenCoordinatorFactory.make)
 
         userSessionFlowCoordinator.start()
@@ -787,6 +789,72 @@ struct UserSessionFlowCoordinatorTests {
     }
 
     @Test
+    mutating func outgoingDirectCallDoesNotAutoDismissBeforeRingingTimeoutWhenUnrelatedRoomUpdatesArrive() async throws {
+        userSessionFlowCoordinator.handleAppRoute(.call(roomID: "1", isVoiceCall: true), animated: false)
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(tabCoordinator?.overlayCoordinator is CallScreenCoordinator)
+        ongoingCallRoomIDSubject.send("1")
+
+        clock.advance(by: 15)
+        staticRoomListSubject.send([
+            incomingCallRoomSummary(id: "1", isDirect: true, hasOngoingCall: false, activeRoomCallParticipants: []),
+            incomingCallRoomSummary(id: "other-room", isDirect: true, hasOngoingCall: false, activeRoomCallParticipants: [])
+        ])
+        try await Task.sleep(for: .milliseconds(1500))
+
+        #expect(tabCoordinator?.overlayCoordinator is CallScreenCoordinator)
+        #expect(!elementCallService.tearDownCallSessionCalled)
+
+        clock.advance(by: 45)
+        staticRoomListSubject.send([
+            incomingCallRoomSummary(id: "1", isDirect: true, hasOngoingCall: true, activeRoomCallParticipants: ["hi@bob"])
+        ])
+        try await Task.sleep(for: .milliseconds(1500))
+
+        #expect(tabCoordinator?.overlayCoordinator is CallScreenCoordinator)
+        #expect(!elementCallService.tearDownCallSessionCalled)
+
+        clock.advance(by: 35)
+        staticRoomListSubject.send([
+            incomingCallRoomSummary(id: "1", isDirect: true, hasOngoingCall: false, activeRoomCallParticipants: [])
+        ])
+        try await Task.sleep(for: .milliseconds(2500))
+
+        #expect(tabCoordinator?.overlayCoordinator == nil)
+        #expect(elementCallService.tearDownCallSessionCalled)
+    }
+
+    @Test
+    mutating func hangingUpOngoingGroupCallDoesNotImmediatelyReRingIncomingOverlay() async throws {
+        let callScreenCoordinator = ControllableCallScreenCoordinator()
+        callScreenCoordinatorFactory.override = callScreenCoordinator
+
+        userSessionFlowCoordinator.handleAppRoute(.call(roomID: "1", isVoiceCall: true), animated: false)
+        try await waitUntil { tabCoordinator?.overlayCoordinator === callScreenCoordinator }
+        ongoingCallRoomIDSubject.send("1")
+        staticRoomListSubject.send([
+            incomingCallRoomSummary(id: "1",
+                                    isDirect: false,
+                                    hasOngoingCall: true,
+                                    activeRoomCallParticipants: ["@caller:junchat.yyzs120.cn", "hi@bob"])
+        ])
+        try await Task.sleep(for: .milliseconds(50))
+
+        callScreenCoordinator.send(.dismiss)
+        ongoingCallRoomIDSubject.send(nil)
+        staticRoomListSubject.send([
+            incomingCallRoomSummary(id: "1",
+                                    isDirect: false,
+                                    hasOngoingCall: true,
+                                    activeRoomCallParticipants: ["@caller:junchat.yyzs120.cn"])
+        ])
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(tabCoordinator?.overlayCoordinator == nil)
+    }
+
+    @Test
     mutating func lateHideRequestCannotMinimizeAfterPictureInPictureWillStop() async throws {
         let callScreenCoordinator = ControllableCallScreenCoordinator()
         callScreenCoordinatorFactory.override = callScreenCoordinator
@@ -1181,5 +1249,14 @@ private final class ControllableCallScreenCoordinator: CallScreenCoordinatorProt
     func completeTeardown() {
         teardownContinuation?.resume()
         teardownContinuation = nil
+    }
+}
+
+@MainActor
+private final class TestDateBox {
+    var now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func advance(by interval: TimeInterval) {
+        now = now.addingTimeInterval(interval)
     }
 }

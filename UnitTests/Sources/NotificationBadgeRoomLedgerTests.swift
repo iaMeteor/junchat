@@ -8,6 +8,7 @@
 @testable import ElementX
 import Foundation
 import Testing
+import UserNotifications
 
 struct NotificationBadgeRoomLedgerTests {
     @Test
@@ -777,6 +778,73 @@ extension NotificationBadgeRoomLedgerTests {
             "junchat_badge_state": ["user_id": "@alice:example.org",
                                     "generation": "16a85460-6ed5-4cf9-ae72-f53689a2f831", "revision": revision]
         ]) == nil)
+    }
+
+    @Test
+    func applyNotificationWithNilUserIDReturnsOrderedSnapshotCount() throws {
+        let fixture = try makeLedger()
+        let ledger = fixture.ledger
+        ledger.prepare(for: "@alice:example.org")
+        _ = ledger.reconcile(userID: "@alice:example.org", unreadCountsByRoom: ["!room:example.org": 1])
+        _ = try ledger.reconcileServerSnapshot(serverSnapshot(total: 5, revision: "2"), expectedGeneration: nil)
+
+        let badge = ledger.applyNotification(userID: nil,
+                                             roomID: "!room:example.org",
+                                             eventID: "$e1",
+                                             contributesToBadge: true,
+                                             fallback: 9)
+
+        #expect(badge == 5)
+    }
+
+    @Test
+    func reconcilePreservesUnavailableRoomsWhileClearingHealthyRooms() throws {
+        let fixture = try makeLedger()
+        let ledger = fixture.ledger
+        ledger.prepare(for: "@alice:example.org")
+        _ = ledger.reconcile(userID: "@alice:example.org",
+                             unreadCountsByRoom: ["!healthy:example.org": 2, "!broken:example.org": 3])
+
+        let partial = ledger.reconcile(userID: "@alice:example.org",
+                                       unreadCountsByRoom: [:],
+                                       preservingRoomIDs: ["!broken:example.org"])
+
+        #expect(partial?.count == 3)
+        #expect(ledger.snapshot(for: "@alice:example.org")?.count == 3)
+    }
+
+    @Test
+    func nseReconcileBadgePassesOrderedServerSnapshotAfterDidReceiveSkippedIt() throws {
+        let fixture = try makeLedger()
+        let ledger = fixture.ledger
+        let userID = "@alice:example.org"
+        ledger.prepare(for: userID)
+        let initial = try serverSnapshot(total: 1, revision: "2", userID: userID)
+        _ = ledger.reconcileServerSnapshot(initial, expectedGeneration: nil)
+
+        let content = UNMutableNotificationContent()
+        content.badge = 4
+        content.userInfo = [
+            "aps": ["badge": 4],
+            NotificationConstants.UserInfoKey.badgeContract: NotificationConstants.BadgeContract.identifier,
+            NotificationConstants.UserInfoKey.badgeTotal: 4,
+            "junchat_badge_state": [
+                "user_id": userID,
+                "generation": initial.generation,
+                "revision": "5"
+            ]
+        ]
+
+        NotificationHandler.reconcileBadge(on: content,
+                                           ledger: ledger,
+                                           userID: userID,
+                                           roomID: "!room:example.org",
+                                           eventID: "$evt",
+                                           contributesToBadge: true)
+
+        #expect(content.badge == 4)
+        #expect(ledger.serverSnapshot(for: userID)?.revision == 5)
+        #expect(ledger.serverSnapshot(for: userID)?.total == 4)
     }
 }
 

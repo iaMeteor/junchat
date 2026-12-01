@@ -1455,6 +1455,79 @@ extension MessageForwardingScreenViewModelTests {
         #expect(targetTimeline.queueMessageEventContentCallsCount == 0)
         withExtendedLifetime(cancellable) { }
     }
+
+    @Test
+    func forwardingResolvesDestinationPrivacyModeAuthorityBeforeQueueing() async throws {
+        let targetTimeline = TimelineProxyMock(.init())
+        let targetRoom = JoinedRoomProxyMock(.init(id: "2"))
+        targetRoom.timeline = targetTimeline
+        let clientProxy = ClientProxyMock(.init())
+        clientProxy.roomForIdentifierClosure = { _ in .joined(targetRoom) }
+        let privacyGate = ForwardingPrivacyModeGate()
+        let userSession = UserSessionMock(.init(clientProxy: clientProxy))
+        userSession.privacyModeService = privacyGate
+        let viewModel = MessageForwardingScreenViewModel(forwardingBatch: .init(firstItem: forwardingItem),
+                                                         userSession: userSession,
+                                                         roomSummaryProvider: RoomSummaryProviderMock(.init(state: .loaded(.mockRooms))),
+                                                         userIndicatorController: UserIndicatorControllerMock(),
+                                                         ledgerStore: InMemoryMessageForwardingLedgerStore())
+        let context = viewModel.context
+        context.send(viewAction: .selectRoom(roomID: "2"))
+
+        let queued = deferFulfillment(viewModel.actions) { action in
+            guard case .queued(roomID: "2") = action else { return false }
+            return true
+        }
+        context.send(viewAction: .send)
+        await privacyGate.waitUntilLoadStarts()
+
+        // Must wait for destination privacy-mode authority resolution before queueing any SDK send.
+        #expect(await privacyGate.loadedRoomIDs == ["2"])
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 0)
+
+        await privacyGate.resume(with: .success(true))
+        try await queued.fulfill()
+        #expect(targetTimeline.queueMessageEventContentCallsCount == 1)
+    }
+}
+
+private actor ForwardingPrivacyModeGate: PrivacyModeServiceProtocol {
+    private(set) var loadedRoomIDs = [String]()
+    private var loadStartedWaiters = [CheckedContinuation<Void, Never>]()
+    private var loadContinuation: CheckedContinuation<Result<Bool, PrivacyModeServiceError>, Never>?
+
+    func waitUntilLoadStarts() async {
+        guard loadedRoomIDs.isEmpty else { return }
+        await withCheckedContinuation { loadStartedWaiters.append($0) }
+    }
+
+    func resume(with result: Result<Bool, PrivacyModeServiceError>) {
+        loadContinuation?.resume(returning: result)
+        loadContinuation = nil
+    }
+
+    func load(roomID: String) async -> Result<Bool, PrivacyModeServiceError> {
+        loadedRoomIDs.append(roomID)
+        loadStartedWaiters.forEach { $0.resume() }
+        loadStartedWaiters.removeAll()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { loadContinuation = $0 }
+        } onCancel: {
+            Task { await self.resume(with: .failure(.cancelled)) }
+        }
+    }
+
+    func cancelLoadAndWait(roomID: String) async {
+        resume(with: .failure(.cancelled))
+    }
+
+    func toggle(roomID: String) async -> Result<Bool, PrivacyModeServiceError> {
+        .success(false)
+    }
+
+    func cachedValue(roomID: String) async -> Bool? {
+        nil
+    }
 }
 
 private final class InMemoryMessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {

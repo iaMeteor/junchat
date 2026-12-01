@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>JunchatAccountDisableURL</key>
+	<string>$(JUNCHAT_ACCOUNT_DISABLE_URL)</string>
 	<key>JunchatBackgroundAppRefreshTaskIdentifier</key>
 	<string>$(JUNCHAT_BACKGROUND_APP_REFRESH_TASK_IDENTIFIER)</string>
 	<key>JunchatDiagnosticsEndpoint</key>

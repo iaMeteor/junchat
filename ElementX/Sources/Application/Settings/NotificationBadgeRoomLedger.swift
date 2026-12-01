@@ -202,19 +202,34 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
                   unreadCountsByRoom: Dictionary(uniqueKeysWithValues: unreadRoomIDs.map { ($0, 1) }))
     }
 
-    func reconcile(userID: String, unreadCountsByRoom: [String: Int]) -> NotificationBadgeSnapshot? {
+    func reconcile(userID: String,
+                   unreadCountsByRoom: [String: Int],
+                   preservingRoomIDs: Set<String> = []) -> NotificationBadgeSnapshot? {
         withExclusiveLock(fallback: nil) {
             guard let currentState = loadState(), currentState.userID == userID else { return nil }
-            let unreadCountsByRoom = unreadCountsByRoom.filter { $0.value > 0 }
+            var unreadCountsByRoom = unreadCountsByRoom.filter { $0.value > 0 }
+            for roomID in preservingRoomIDs {
+                if let existingCount = currentState.unreadCountsByRoom[roomID], existingCount > 0 {
+                    unreadCountsByRoom[roomID] = max(unreadCountsByRoom[roomID] ?? 0, existingCount)
+                }
+            }
             let cutoffDate = now().addingTimeInterval(-Self.notificationSyncGracePeriod)
             let recentNotificationEvents = currentState.recentNotificationEvents.filter { _, event in
-                event.date >= cutoffDate && event.countAfterEvent > (unreadCountsByRoom[event.roomID] ?? 0)
+                guard event.date >= cutoffDate else { return false }
+                if preservingRoomIDs.contains(event.roomID) {
+                    return true
+                }
+                return event.countAfterEvent > (unreadCountsByRoom[event.roomID] ?? 0)
             }
             let provisionalNotificationEvents = currentState.provisionalNotificationEvents.filter { _, event in
-                event.date >= cutoffDate && event.countAfterEvent > (unreadCountsByRoom[event.roomID] ?? 0)
+                guard event.date >= cutoffDate else { return false }
+                if preservingRoomIDs.contains(event.roomID) {
+                    return true
+                }
+                return event.countAfterEvent > (unreadCountsByRoom[event.roomID] ?? 0)
             }
             let recentReadDates = currentState.recentReadDates.filter { roomID, date in
-                unreadCountsByRoom[roomID] != nil && date >= cutoffDate
+                date >= cutoffDate && (unreadCountsByRoom[roomID] != nil || preservingRoomIDs.contains(roomID))
             }
             let shouldRetainAuthoritativeCount = currentState.recentAuthoritativeDate.map { $0 >= cutoffDate } ?? false
             var reconciledState = State(userID: userID,
@@ -251,7 +266,7 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
             guard var state = loadStatePruningExpiredProvisionalEntries() else { return fallback }
 
             guard let userID else {
-                return state.isReconciled ? NSNumber(value: state.badgeCount) : fallback
+                return state.isReconciled ? NSNumber(value: state.snapshot.count) : fallback
             }
 
             guard state.userID == userID else {
@@ -617,7 +632,15 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
             guard descriptor >= 0 else { return fallback }
             defer { Darwin.close(descriptor) }
 
-            guard flock(descriptor, LOCK_EX) == 0 else { return fallback }
+            while true {
+                let lockResult = flock(descriptor, LOCK_EX)
+                if lockResult == 0 {
+                    break
+                }
+                guard errno == EINTR else {
+                    return fallback
+                }
+            }
             defer { flock(descriptor, LOCK_UN) }
 
             return operation()

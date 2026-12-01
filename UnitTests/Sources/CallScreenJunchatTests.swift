@@ -125,6 +125,122 @@ struct CallScreenJunchatTests {
     }
 
     @Test
+    func elementCallBootstrapAudioOnlyCaptureAllowsVideoOnlyFirstRequestAfterMutedJoin() throws {
+        let context = try #require(JSContext())
+        let script = CallScreen.junchatElementCallBootstrapScript(language: "zh-Hans")
+        let result = try #require(context.evaluateScript("""
+        const observed = [];
+        const window = {
+            location: { href: "file:///app/index.html?junchat_call_intent=audio" },
+            addEventListener() {},
+            setTimeout() {},
+            setInterval() {},
+            document: { title: "", body: null, readyState: "complete", addEventListener() {} },
+            navigator: {
+                mediaDevices: {
+                    getUserMedia(constraints) {
+                        observed.push(JSON.parse(JSON.stringify(constraints)));
+                        return Promise.resolve({});
+                    }
+                }
+            },
+            fetch: () => Promise.resolve({}),
+            localStorage: { removeItem() {}, setItem() {} },
+        };
+        const document = window.document;
+        const navigator = window.navigator;
+        const localStorage = window.localStorage;
+        const URL = function(href) {
+            return {
+                pathname: "/index.html",
+                hash: "",
+                searchParams: {
+                    get(name) {
+                        return name === "junchat_call_intent" ? "audio" : null;
+                    }
+                }
+            };
+        };
+        const URLSearchParams = function(query) {
+            this.get = (name) => name === "junchat_call_intent" ? "audio" : null;
+        };
+        const MutationObserver = function() { this.observe = () => {}; };
+        const console = { warn() {}, log() {}, info() {}, error() {}, debug() {} };
+        \(script)
+        navigator.mediaDevices.getUserMedia({ video: true });
+        navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+        navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+        observed.map(c => ({ audio: c.audio ?? null, video: c.video ?? null }));
+        """).toArray() as? [[String: Any]])
+
+        #expect(context.exception == nil)
+        try #require(result.count == 3)
+        #expect(result[0]["video"] as? Bool == true)
+        #expect(result[1]["audio"] as? Bool == true)
+        #expect(result[1]["video"] as? Bool == false)
+        #expect(result[2]["video"] as? Bool == true)
+    }
+
+    @Test
+    func elementCallBootstrapRemoveEventListenerDetachesWrappedTrackListener() throws {
+        let context = try #require(JSContext())
+        let script = CallScreen.junchatElementCallBootstrapScript(language: "zh-Hans")
+        let counts = try #require(context.evaluateScript("""
+        const posted = [];
+        function FakeRTCPeerConnection() {
+            this._listeners = [];
+        }
+        FakeRTCPeerConnection.prototype.addEventListener = function(type, listener) {
+            this._listeners.push({ type, listener });
+        };
+        FakeRTCPeerConnection.prototype.removeEventListener = function(type, listener) {
+            this._listeners = this._listeners.filter(entry => !(entry.type === type && entry.listener === listener));
+        };
+        FakeRTCPeerConnection.prototype.dispatch = function(type, event) {
+            for (const entry of this._listeners.slice()) {
+                if (entry.type === type) entry.listener.call(this, event);
+            }
+        };
+        const window = {
+            location: { href: "file:///app/index.html" },
+            addEventListener() {},
+            setTimeout() {},
+            setInterval() {},
+            document: { title: "", body: null, readyState: "complete", addEventListener() {} },
+            RTCPeerConnection: FakeRTCPeerConnection,
+            webkit: {
+                messageHandlers: {
+                    widgetAction: { postMessage: value => posted.push(value) }
+                }
+            },
+            fetch: () => Promise.resolve({}),
+            localStorage: { removeItem() {}, setItem() {} },
+        };
+        const document = window.document;
+        const localStorage = window.localStorage;
+        const RTCPeerConnection = FakeRTCPeerConnection;
+        const URL = function() {
+            return { pathname: "/index.html", hash: "", searchParams: { get() { return null; } } };
+        };
+        const URLSearchParams = function() { this.get = () => null; };
+        const MutationObserver = function() { this.observe = () => {}; };
+        const console = { warn() {}, log() {}, info() {}, error() {}, debug() {} };
+        \(script)
+        const pc = new FakeRTCPeerConnection();
+        let invocations = 0;
+        const listener = () => { invocations += 1; };
+        pc.addEventListener("track", listener);
+        pc.dispatch("track", {});
+        pc.removeEventListener("track", listener);
+        pc.dispatch("track", {});
+        [invocations, posted.length, pc._listeners.length];
+        """).toArray() as? [Int])
+
+        #expect(context.exception == nil)
+        #expect(counts == [1, 1, 0])
+    }
+
+    @Test
     func widgetBridgeUsesTheNativeFrameBoundaryForWKWebViewFileMessages() throws {
         let context = try #require(JSContext())
         let results = try #require(context.evaluateScript("""
@@ -1294,6 +1410,29 @@ struct CallScreenJunchatBehaviorTests {
 
     private func hangupAcknowledgement(requestID: String) -> String {
         #"{"api":"toWidget","widgetId":"widget","requestId":"\#(requestID)","action":"im.vector.hangup","response":{}}"#
+    }
+
+    @Test
+    @MainActor
+    func callViewCoordinatorLoadDeduplicatesIdenticalURLsAcrossSwiftUIRerenders() throws {
+        let fixture = makeLifecycleViewModel()
+        defer { fixture.viewModel.stop() }
+        var loadedURLs = [URL]()
+        let coordinator = CallView.Coordinator(viewModelContext: fixture.viewModel.context) { _, url in
+            loadedURLs.append(url)
+        }
+        defer { coordinator.invalidate() }
+
+        let firstURL = try #require(URL(string: "file:///app/ElementCall/index.html#call-1"))
+        let secondURL = try #require(URL(string: "file:///app/ElementCall/index.html#call-2"))
+
+        coordinator.load(firstURL)
+        coordinator.load(firstURL)
+        coordinator.load(firstURL)
+        coordinator.load(secondURL)
+        coordinator.load(secondURL)
+
+        #expect(loadedURLs == [firstURL, secondURL])
     }
 
     @MainActor

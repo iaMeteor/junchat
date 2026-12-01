@@ -13,63 +13,69 @@ import Testing
 struct EventTimelineItemProxyTests {
     @Test
     func encryptedEnvelopeWithMarkedUnsignedIsPrivacyControlled() {
-        let proxy = makeMessageProxy(latestJSON: Self.encryptedMarkedEventJSON)
+        let proxy = makeMessageProxy(originalJSON: Self.encryptedMarkedEventJSON)
 
         #expect(proxy.isPrivacyControlled)
     }
 
     @Test
     func decryptedEventWithCopiedMarkedUnsignedIsPrivacyControlled() {
-        let proxy = makeMessageProxy(latestJSON: Self.decryptedMarkedEventJSON)
+        let proxy = makeMessageProxy(originalJSON: Self.decryptedMarkedEventJSON)
 
         #expect(proxy.isPrivacyControlled)
     }
 
     @Test
-    func normalizedUnsignedKeepsMarkedOriginalMarkedAfterUnmarkedEdit() {
-        let proxy = makeMessageProxy(latestJSON: """
-        {
-          "content": {
-            "m.new_content": {
-              "com.heyujk.junchat.privacy_mode": false,
-              "com.heyujk.junchat.privacy_mode.read_based": false
-            },
-            "m.relates_to": { "rel_type": "m.replace", "event_id": "$original" }
-          },
-          "unsigned": {
-            "com.heyujk.junchat.privacy_mode": true,
-            "com.heyujk.junchat.privacy_mode.read_based": true
-          }
-        }
-        """)
+    func editedMessageKeepsOriginalPrivacyMarkerWhenLatestEditIsUnmarked() {
+        let proxy = makeMessageProxy(originalJSON: Self.decryptedMarkedEventJSON,
+                                     latestEditJSON: """
+                                     {
+                                       "content": {
+                                         "m.new_content": {
+                                           "body": "edited while privacy off"
+                                         },
+                                         "m.relates_to": { "rel_type": "m.replace", "event_id": "$original" }
+                                       },
+                                       "unsigned": {
+                                         "com.heyujk.junchat.privacy_mode": false,
+                                         "com.heyujk.junchat.privacy_mode.read_based": false
+                                       }
+                                     }
+                                     """)
 
         #expect(proxy.isPrivacyControlled)
     }
 
     @Test
-    func normalizedUnsignedKeepsUnmarkedOriginalUnmarkedAfterMarkedEdit() {
-        let proxy = makeMessageProxy(latestJSON: """
-        {
-          "content": {
-            "m.new_content": {
-              "com.heyujk.junchat.privacy_mode": true,
-              "com.heyujk.junchat.privacy_mode.read_based": true
-            },
-            "m.relates_to": { "rel_type": "m.replace", "event_id": "$original" }
-          },
-          "unsigned": {
-            "com.heyujk.junchat.privacy_mode": false,
-            "com.heyujk.junchat.privacy_mode.read_based": false
-          }
-        }
-        """)
+    func editedMessageRemainsUnmarkedWhenLatestEditIsMarked() {
+        let proxy = makeMessageProxy(originalJSON: """
+                                     {
+                                       "type": "m.room.message",
+                                       "content": { "msgtype": "m.text", "body": "normal" },
+                                       "unsigned": {}
+                                     }
+                                     """,
+                                     latestEditJSON: """
+                                     {
+                                       "content": {
+                                         "m.new_content": {
+                                           "body": "edited while privacy on"
+                                         },
+                                         "m.relates_to": { "rel_type": "m.replace", "event_id": "$original" }
+                                       },
+                                       "unsigned": {
+                                         "com.heyujk.junchat.privacy_mode": true,
+                                         "com.heyujk.junchat.privacy_mode.read_based": true
+                                       }
+                                     }
+                                     """)
 
         #expect(!proxy.isPrivacyControlled)
     }
 
     @Test
     func contentMarkersWithoutUnsignedAreIgnored() {
-        let proxy = makeMessageProxy(latestJSON: """
+        let proxy = makeMessageProxy(originalJSON: """
         {
           "content": {
             "com.heyujk.junchat.privacy_mode": true,
@@ -98,27 +104,27 @@ struct EventTimelineItemProxyTests {
         ]
 
         for json in rejectedJSON {
-            #expect(!makeMessageProxy(latestJSON: json).isPrivacyControlled)
+            #expect(!makeMessageProxy(originalJSON: json).isPrivacyControlled)
         }
     }
 
     @Test
     func malformedAndNonObjectJSONIsNotPrivacyControlled() {
         for json in ["{", "[]", "null", "{}", "{ \"unsigned\": null }", "{ \"unsigned\": [] }", "{ \"unsigned\": \"marked\" }"] {
-            #expect(!makeMessageProxy(latestJSON: json).isPrivacyControlled)
+            #expect(!makeMessageProxy(originalJSON: json).isPrivacyControlled)
         }
     }
 
     @Test
     func localEchoIsNotPrivacyControlled() {
-        let proxy = makeMessageProxy(latestJSON: Self.decryptedMarkedEventJSON, isRemote: false)
+        let proxy = makeMessageProxy(originalJSON: Self.decryptedMarkedEventJSON, isRemote: false)
 
         #expect(!proxy.isPrivacyControlled)
     }
 
     @Test
     func localEchoWithAssignedEventIDIsNotPrivacyControlled() {
-        let proxy = makeMessageProxy(latestJSON: Self.decryptedMarkedEventJSON,
+        let proxy = makeMessageProxy(originalJSON: Self.decryptedMarkedEventJSON,
                                      isRemote: false,
                                      eventOrTransactionID: .eventId(eventId: "$assigned"))
 
@@ -126,26 +132,29 @@ struct EventTimelineItemProxyTests {
     }
 
     @Test
-    func redactedEventWithClearedLatestJSONIsNotPrivacyControlled() {
-        let item = EventTimelineItem(configuration: .init(latestJSON: nil))
+    func redactedEventWithClearedOriginalJSONIsNotPrivacyControlled() {
+        let item = EventTimelineItem(configuration: .init(originalJSON: nil))
         let proxy = EventTimelineItemProxy(item: item, uniqueID: .init("redacted"))
 
         #expect(!proxy.isPrivacyControlled)
     }
 
     @Test
-    func missingLatestJSONIsNotPrivacyControlled() {
-        let proxy = makeMessageProxy(latestJSON: nil)
+    func missingOriginalJSONIsNotPrivacyControlled() {
+        let proxy = makeMessageProxy(originalJSON: nil)
 
         #expect(!proxy.isPrivacyControlled)
     }
 
-    private func makeMessageProxy(latestJSON: String?,
+    private func makeMessageProxy(originalJSON: String?,
+                                  latestEditJSON: String? = nil,
                                   isRemote: Bool = true,
                                   eventOrTransactionID: EventOrTransactionId? = nil) -> EventTimelineItemProxy {
         let item = EventTimelineItem.mockMessage(configuration: .init(isRemote: isRemote,
                                                                       eventOrTransactionID: eventOrTransactionID,
-                                                                      latestJSON: latestJSON))
+                                                                      originalJSON: originalJSON,
+                                                                      latestEditJSON: latestEditJSON,
+                                                                      latestJSON: latestEditJSON ?? originalJSON))
         return EventTimelineItemProxy(item: item, uniqueID: .init("event"))
     }
 

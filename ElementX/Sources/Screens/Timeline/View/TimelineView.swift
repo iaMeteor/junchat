@@ -150,6 +150,12 @@ struct TimelineViewRepresentable: UIViewControllerRepresentable {
                 // Must come before timelineItemsDictionary so receipts wait for focussed positioning.
                 tableViewController.focussedEvent = context.viewState.timelineState.focussedEvent
             }
+            if tableViewController.latestVisibleEventID != context.viewState.timelineState.latestVisibleEventID {
+                tableViewController.latestVisibleEventID = context.viewState.timelineState.latestVisibleEventID
+            }
+            if tableViewController.latestFilteredTailItemID != context.viewState.timelineState.latestFilteredTailItemID {
+                tableViewController.latestFilteredTailItemID = context.viewState.timelineState.latestFilteredTailItemID
+            }
             if tableViewController.timelineItemsDictionary != context.viewState.timelineState.itemsDictionary {
                 tableViewController.timelineItemsDictionary = context.viewState.timelineState.itemsDictionary
             }

@@ -163,17 +163,86 @@ struct CallDiagnosticsCollectorTests {
     }
 
     @Test(arguments: [JunchatDiagnosticsUploadError.unauthorized, .sessionUnavailable])
-    func authenticationFailureClearsQueueAndRefusesFurtherEvents(_ error: JunchatDiagnosticsUploadError) async throws {
-        let uploader = CallDiagnosticsTestUploader(results: [.failure(error)])
+    func authenticationFailureAppliesCooldownAndRecoversAfterTokenRefresh(_ error: JunchatDiagnosticsUploadError) async throws {
+        let uploader = CallDiagnosticsTestUploader(results: [.failure(error), .success(())])
+        let clock = CallDiagnosticsTestClock()
+        let collector = CallDiagnosticsCollector(uploader: uploader, appVersion: "2.0.1", build: "58", now: { clock.now }, retrySleep: { clock.advance($0) })
+        try collector.record(event(1))
+        await collector.flush()
+        #expect(await uploader.payloads.count == 1)
+        #expect(collector.pendingEventCount == 1)
+        #expect(collector.lastUploadFailure == error)
+
+        try collector.record(event(2))
+        await collector.flush()
+        #expect(await uploader.payloads.count == 1)
+        #expect(collector.pendingEventCount == 2)
+
+        clock.advance(.seconds(60))
+        await collector.flush()
+        #expect(await uploader.payloads.count == 2)
+        let recoveredPayload = try #require(await uploader.payloads.last)
+        #expect(try events(recoveredPayload).compactMap { $0["sequence"] as? Int } == [1, 2])
+        #expect(collector.pendingEventCount == 0)
+        #expect(collector.lastUploadFailure == nil)
+        collector.invalidate()
+    }
+
+    @Test
+    func rejectedBatchIsDroppedWithoutBlockingSubsequentBatches() async throws {
+        let uploader = CallDiagnosticsTestUploader(results: [.failure(.rejected), .success(())])
         let collector = makeCollector(uploader)
-        for sequence in 1...100 {
+        for sequence in 1...65 {
             try collector.record(event(sequence))
         }
         await collector.flush()
-        try collector.record(event(101))
-        await collector.flush()
-        #expect(await uploader.payloads.count == 1)
+
+        let payloads = await uploader.payloads
+        #expect(payloads.count == 2)
+        #expect(try events(payloads[0]).count == 64)
+        #expect(try events(payloads[1]).compactMap { $0["sequence"] as? Int } == [65])
         #expect(collector.pendingEventCount == 0)
+        #expect(collector.droppedEventCount == 64)
+        #expect(collector.lastUploadFailure == nil)
+        collector.invalidate()
+    }
+
+    @Test
+    func serverErrorRetriesWithBoundedBackoff() async throws {
+        let uploader = CallDiagnosticsTestUploader(results: [.failure(.serverError), .failure(.serverError), .success(())])
+        let delays = CallDiagnosticsTestDelays()
+        let clock = CallDiagnosticsTestClock()
+        let collector = CallDiagnosticsCollector(uploader: uploader, appVersion: "2.0.1", build: "58", now: { clock.now }, retrySleep: {
+            await delays.append($0)
+            clock.advance($0)
+        })
+        try collector.record(event(1))
+        await collector.flush()
+
+        #expect(await uploader.payloads.count == 3)
+        #expect(await delays.values == [.seconds(15), .seconds(30)])
+        #expect(collector.pendingEventCount == 0)
+        collector.invalidate()
+    }
+
+    @Test
+    func finishFlushBypassesPacingIntervalForFinalDelivery() async throws {
+        let uploader = CallDiagnosticsTestUploader()
+        let clock = CallDiagnosticsTestClock()
+        let delays = CallDiagnosticsTestDelays()
+        let collector = CallDiagnosticsCollector(uploader: uploader, appVersion: "2.0.1", build: "58", now: { clock.now }, retrySleep: {
+            await delays.append($0)
+            clock.advance($0)
+        })
+        try collector.record(event(1))
+        await collector.flush()
+        try collector.record(event(2))
+        await collector.flush(bypassUploadInterval: true)
+
+        #expect(await uploader.payloads.count == 2)
+        #expect(await delays.values.isEmpty)
+        #expect(collector.pendingEventCount == 0)
+        collector.invalidate()
     }
 
     @Test

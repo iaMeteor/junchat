@@ -257,6 +257,8 @@ struct TimelineState {
     var scrollToFirstItemForDatePublisher = PassthroughSubject<Void, Never>()
 
     var itemsDictionary = OrderedDictionary<TimelineItemIdentifier.UniqueID, RoomTimelineItemViewState>()
+    var latestVisibleEventID: TimelineItemIdentifier?
+    var latestFilteredTailItemID: TimelineItemIdentifier?
 
     var uniqueIDs: [TimelineItemIdentifier.UniqueID] {
         itemsDictionary.keys.elements

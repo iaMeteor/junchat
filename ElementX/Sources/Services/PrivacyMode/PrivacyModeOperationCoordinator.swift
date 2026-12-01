@@ -19,6 +19,7 @@ actor PrivacyModeOperationCoordinator {
 
     private struct LockWaiter {
         let id: UUID
+        let isLoad: Bool
         let continuation: CheckedContinuation<Bool, Never>
     }
 
@@ -35,6 +36,7 @@ actor PrivacyModeOperationCoordinator {
     }
 
     private var lockedKeys = Set<Key>()
+    private var activeLoadLockKeys = Set<Key>()
     private var lockWaiters = [Key: [LockWaiter]]()
     private var unlockWaiters = [Key: [CheckedContinuation<Void, Never>]]()
     private var loadOperations = [Key: LoadOperation]()
@@ -62,7 +64,7 @@ actor PrivacyModeOperationCoordinator {
             operationID = UUID()
             loadOperations[key] = LoadOperation(id: operationID)
             loadOperations[key]?.task = Task {
-                let result = await self.perform(key: key, operation: operation)
+                let result = await self.perform(key: key, isLoad: true, operation: operation)
                 self.finishLoad(result: Task.isCancelled ? nil : result,
                                 operationID: operationID,
                                 key: key)
@@ -85,19 +87,20 @@ actor PrivacyModeOperationCoordinator {
             await loadOperation.task?.value
         }
 
-        await waitUntilUnlocked(key: key)
+        await waitUntilLoadUnlocked(key: key)
     }
 
     func perform<T: Sendable>(userID: String,
                               roomID: String,
                               operation: @Sendable () async -> T) async -> T? {
         let key = Key(userID: userID, roomID: roomID)
-        return await perform(key: key, operation: operation)
+        return await perform(key: key, isLoad: false, operation: operation)
     }
 
     private func perform<T: Sendable>(key: Key,
+                                      isLoad: Bool,
                                       operation: @Sendable () async -> T) async -> T? {
-        guard await lock(key: key) else {
+        guard await lock(key: key, isLoad: isLoad) else {
             return nil
         }
         defer { unlock(key: key) }
@@ -156,8 +159,8 @@ actor PrivacyModeOperationCoordinator {
         loadOperation.task?.cancel()
     }
 
-    private func waitUntilUnlocked(key: Key) async {
-        guard lockedKeys.contains(key) else {
+    private func waitUntilLoadUnlocked(key: Key) async {
+        guard activeLoadLockKeys.contains(key) else {
             return
         }
         await withCheckedContinuation { continuation in
@@ -172,12 +175,18 @@ actor PrivacyModeOperationCoordinator {
         cancellationBarrierCounts[key] = count == 1 ? nil : count - 1
     }
 
-    private func lock(key: Key) async -> Bool {
-        guard !Task.isCancelled, cancellationBarrierCounts[key] == nil else {
+    private func lock(key: Key, isLoad: Bool) async -> Bool {
+        guard !Task.isCancelled else {
+            return false
+        }
+        if isLoad, cancellationBarrierCounts[key] != nil {
             return false
         }
         guard lockedKeys.contains(key) else {
             lockedKeys.insert(key)
+            if isLoad {
+                activeLoadLockKeys.insert(key)
+            }
             return true
         }
 
@@ -188,7 +197,7 @@ actor PrivacyModeOperationCoordinator {
                     continuation.resume(returning: false)
                     return
                 }
-                lockWaiters[key, default: []].append(.init(id: waiterID, continuation: continuation))
+                lockWaiters[key, default: []].append(.init(id: waiterID, isLoad: isLoad, continuation: continuation))
             }
         } onCancel: {
             Task { await self.cancelWaiter(id: waiterID, key: key) }
@@ -196,13 +205,23 @@ actor PrivacyModeOperationCoordinator {
     }
 
     private func unlock(key: Key) {
+        let wasLoad = activeLoadLockKeys.remove(key) != nil
         if cancellationBarrierCounts[key] != nil {
-            lockedKeys.remove(key)
-            let cancelledWaiters = lockWaiters.removeValue(forKey: key) ?? []
-            cancelledWaiters.forEach { $0.continuation.resume(returning: false) }
-            let completedWaiters = unlockWaiters.removeValue(forKey: key) ?? []
-            completedWaiters.forEach { $0.resume() }
-            return
+            if let waiters = lockWaiters[key] {
+                var remainingWaiters = [LockWaiter]()
+                for waiter in waiters {
+                    if waiter.isLoad {
+                        waiter.continuation.resume(returning: false)
+                    } else {
+                        remainingWaiters.append(waiter)
+                    }
+                }
+                lockWaiters[key] = remainingWaiters.isEmpty ? nil : remainingWaiters
+            }
+            if wasLoad || !activeLoadLockKeys.contains(key) {
+                let completedWaiters = unlockWaiters.removeValue(forKey: key) ?? []
+                completedWaiters.forEach { $0.resume() }
+            }
         }
 
         guard var keyWaiters = lockWaiters[key], !keyWaiters.isEmpty else {
@@ -213,6 +232,9 @@ actor PrivacyModeOperationCoordinator {
 
         let nextWaiter = keyWaiters.removeFirst()
         lockWaiters[key] = keyWaiters.isEmpty ? nil : keyWaiters
+        if nextWaiter.isLoad {
+            activeLoadLockKeys.insert(key)
+        }
         nextWaiter.continuation.resume(returning: true)
     }
 

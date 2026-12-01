@@ -87,7 +87,12 @@ final class JunchatRoomMembershipService {
         self.defaults = defaults
         self.isEnabled = isEnabled
         key = "junchat.roomMembership.excluded.v1.\(userID)"
-        excludedSubject = .init(Set(defaults.stringArray(forKey: key) ?? []))
+        if isEnabled {
+            excludedSubject = .init(Set(defaults.stringArray(forKey: key) ?? []))
+        } else {
+            defaults.removeObject(forKey: key)
+            excludedSubject = .init([])
+        }
     }
 
     func refresh(_ roomIDs: Set<String>, force: Bool = false) async {
@@ -100,11 +105,12 @@ final class JunchatRoomMembershipService {
             let requestID = UUID()
             for id in ids {
                 requestIDs[id] = requestID
-                lastRefresh[id] = now
             }
             guard let memberships = await reader.memberships(for: ids, expectedUserID: userID), !stopped, !Task.isCancelled else { continue }
+            let refreshedAt = Date()
             var excluded = excludedRoomIDs
             for (id, joined) in memberships where requestIDs[id] == requestID {
+                lastRefresh[id] = refreshedAt
                 if joined {
                     excluded.remove(id)
                 } else {

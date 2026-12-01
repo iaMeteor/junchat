@@ -33,10 +33,13 @@ struct GlobalIncomingCallPresentation {
     private var dismissedIncomingCallIdentities = Set<ElementCallIncomingCallIdentity>()
     
     mutating func dismiss(_ candidate: GlobalIncomingCallCandidate) {
-        if let incomingCallIdentity = candidate.incomingCallIdentity {
+        dismiss(roomID: candidate.roomID, incomingCallIdentity: candidate.incomingCallIdentity)
+    }
+
+    mutating func dismiss(roomID: String, incomingCallIdentity: ElementCallIncomingCallIdentity? = nil) {
+        dismissedCallRoomIDs.insert(roomID)
+        if let incomingCallIdentity {
             dismissedIncomingCallIdentities.insert(incomingCallIdentity)
-        } else {
-            dismissedCallRoomIDs.insert(candidate.roomID)
         }
     }
     

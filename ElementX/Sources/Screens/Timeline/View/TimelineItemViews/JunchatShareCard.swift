@@ -84,56 +84,57 @@ struct JunchatShareCardView: View {
     @State private var previewImage: UIImage?
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(metadata?.title?.nilIfBlank ?? card.title)
-                    .font(.compound.bodyLGSemibold)
-                    .foregroundStyle(.compound.textPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-
-                if let summary = card.summary, !summary.isEmpty {
-                    Text(summary)
-                        .font(.compound.bodySM)
-                        .foregroundStyle(.compound.textSecondary)
+        Button(action: onOpen) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(metadata?.title?.nilIfBlank ?? card.title)
+                        .font(.compound.bodyLGSemibold)
+                        .foregroundStyle(.compound.textPrimary)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+
+                    if let summary = card.summary, !summary.isEmpty {
+                        Text(summary)
+                            .font(.compound.bodySM)
+                            .foregroundStyle(.compound.textSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "safari")
+                            .font(.caption)
+                        Text(card.host)
+                            .lineLimit(1)
+                    }
+                    .font(.compound.bodyXS)
+                    .foregroundStyle(.compound.textSecondary)
                 }
 
-                HStack(spacing: 4) {
-                    Image(systemName: "safari")
-                        .font(.caption)
-                    Text(card.host)
-                        .lineLimit(1)
+                Spacer(minLength: 8)
+
+                if let previewImage {
+                    Image(uiImage: previewImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.compound.iconSecondary)
                 }
-                .font(.compound.bodyXS)
-                .foregroundStyle(.compound.textSecondary)
             }
-
-            Spacer(minLength: 8)
-
-            if let previewImage {
-                Image(uiImage: previewImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 72, height: 72)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            } else {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.compound.iconSecondary)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.compound.bgCanvasDefault, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(.compound.separatorPrimary, lineWidth: 1)
             }
+            .contentShape(Rectangle())
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.compound.bgCanvasDefault, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(.compound.separatorPrimary, lineWidth: 1)
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onOpen)
-        .accessibilityAddTraits(.isButton)
+        .buttonStyle(.plain)
         .task(id: previewImageTaskID) {
             previewImage = await JunchatSharePreviewImage.load(from: metadata)
         }

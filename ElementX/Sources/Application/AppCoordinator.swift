@@ -804,7 +804,7 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
         let flowParameters = CommonFlowParameters(userSession: userSession,
                                                   bugReportService: bugReportService,
                                                   elementCallService: elementCallService,
-                                                  timelineControllerFactory: TimelineControllerFactory(),
+                                                  timelineControllerFactory: TimelineControllerFactory(privacyModeService: userSession.privacyModeService),
                                                   emojiProvider: EmojiProvider(appSettings: appSettings),
                                                   linkMetadataProvider: LinkMetadataProvider(),
                                                   appMediator: appMediator,
@@ -884,6 +884,7 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
             tearDownUserSession()
             
             AppSettings.resetSessionSpecificSettings()
+            JunchatErrorReporter.clearPendingCrashMarkers()
             appHooks.remoteSettingsHook.reset(appSettings)
             
             // Reset analytics
@@ -974,8 +975,9 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
                 windowManager.switchToMain()
             case .disableAccountAndForceLogout:
                 Task {
-                    if let userSession = self.userSession {
-                        _ = await userSession.clientProxy.disableOwnAccountForEmergencyPIN()
+                    if let userSession = self.userSession,
+                       case .failure(let error) = await userSession.clientProxy.disableOwnAccountForEmergencyPIN() {
+                        MXLog.error("Emergency PIN account disable failed before forced sign-out: \(error)")
                     }
                     self.stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: true))
                 }

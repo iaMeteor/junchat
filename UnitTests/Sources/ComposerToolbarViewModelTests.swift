@@ -132,6 +132,45 @@ final class ComposerToolbarViewModelTests {
         viewModel.process(timelineAction: .setMode(mode: .edit(originalEventOrTransactionID: .eventID("event"), type: .default)))
         #expect(!viewModel.state.showsLinkPresentationControl)
     }
+
+    @Test
+    func editingTextPresentationLinkPreservesTextPresentationInPlainAndRichTextComposers() async throws {
+        let originalURL = "https://example.com/article"
+        let editedURL = "https://example.com/article-v2"
+        let encodedHTML = try #require(JunchatLinkPresentation.formattedBody(plain: originalURL,
+                                                                             html: nil,
+                                                                             presentation: .text))
+
+        // Plain-text composer editing a .text-encoded URL keeps .text presentation.
+        viewModel.state.bindings.composerFormattingEnabled = false
+        viewModel.process(timelineAction: .setMode(mode: .edit(originalEventOrTransactionID: .eventID("$evt1"), type: .default)))
+        viewModel.process(timelineAction: .setText(plainText: originalURL, htmlText: encodedHTML))
+        #expect(viewModel.state.bindings.linkPresentation == .text)
+
+        viewModel.state.bindings.plainComposerText = .init(string: editedURL)
+        let plainEditSent = deferFulfillment(viewModel.actions) { action in
+            guard case let .sendMessage(plain, html, _, _) = action else { return false }
+            return plain == editedURL && JunchatLinkPresentation.encodedPresentation(in: html) == .text
+        }
+        viewModel.process(viewAction: .sendMessage)
+        try await plainEditSent.fulfill()
+        viewModel.process(timelineAction: .clear)
+
+        // Rich-text composer editing a .text-encoded URL unwraps wrapper HTML and keeps .text presentation.
+        viewModel.state.bindings.composerFormattingEnabled = true
+        viewModel.process(timelineAction: .setMode(mode: .edit(originalEventOrTransactionID: .eventID("$evt2"), type: .default)))
+        let richContentReady = deferFulfillment(viewModel.context.$viewState) { !$0.sendButtonDisabled }
+        viewModel.process(timelineAction: .setText(plainText: originalURL, htmlText: encodedHTML))
+        try await richContentReady.fulfill()
+        #expect(viewModel.state.bindings.linkPresentation == .text)
+
+        let richEditSent = deferFulfillment(viewModel.actions) { action in
+            guard case let .sendMessage(plain, html, _, _) = action else { return false }
+            return plain.contains(originalURL) && JunchatLinkPresentation.encodedPresentation(in: html) == .text
+        }
+        viewModel.process(viewAction: .sendMessage)
+        try await richEditSent.fulfill()
+    }
     
     @Test
     func alertIsShownAfterLinkAction() {

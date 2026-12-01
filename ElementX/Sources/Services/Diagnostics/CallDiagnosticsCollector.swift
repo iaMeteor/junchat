@@ -6,10 +6,17 @@
 //
 
 import Foundation
+import UIKit
 
 /// One collector per authenticated session. Its uploader is never replaced.
 @MainActor
 final class CallDiagnosticsCollector {
+    private enum BatchDeliveryOutcome {
+        case acknowledged
+        case dropped
+        case retryLater
+    }
+
     static let capacity = 256
     private static let uploadInterval: Duration = .seconds(15)
     private let uploader: JunchatDiagnosticsUploading
@@ -23,6 +30,8 @@ final class CallDiagnosticsCollector {
     private var pending: [CallDiagnosticEvent] = []
     private var delayTask: Task<Void, Never>?
     private var deliveryTask: Task<Void, Never>?
+    private var uploadSlotSleepTask: Task<Void, Error>?
+    private var bypassNextUploadInterval = false
     private var invalidated = false
     private(set) var lastUploadFailure: JunchatDiagnosticsUploadError?
     private(set) var droppedEventCount = 0
@@ -81,15 +90,25 @@ final class CallDiagnosticsCollector {
         }
     }
 
-    func flush() async {
+    func flush(bypassUploadInterval: Bool = false) async {
+        if bypassUploadInterval {
+            bypassNextUploadInterval = true
+            uploadSlotSleepTask?.cancel()
+        }
         delayTask?.cancel()
         delayTask = nil
-        guard canDeliver, !pending.isEmpty else { return }
+        guard canDeliver, !pending.isEmpty else {
+            if bypassUploadInterval, deliveryTask == nil {
+                bypassNextUploadInterval = false
+            }
+            return
+        }
         if deliveryTask == nil {
             deliveryTask = Task { [weak self] in
                 guard let self else { return }
                 await deliverPending()
                 deliveryTask = nil
+                bypassNextUploadInterval = false
                 scheduleDeliveryIfNeeded()
             }
         }
@@ -98,8 +117,11 @@ final class CallDiagnosticsCollector {
 
     func invalidate() {
         invalidated = true
+        bypassNextUploadInterval = false
         delayTask?.cancel()
         delayTask = nil
+        uploadSlotSleepTask?.cancel()
+        uploadSlotSleepTask = nil
         deliveryTask?.cancel()
         pending.removeAll()
         retryNotBefore = nil
@@ -109,58 +131,91 @@ final class CallDiagnosticsCollector {
         while !invalidated, !Task.isCancelled, !pending.isEmpty {
             let batch = Array(pending.prefix(64))
             guard let data = CallDiagnosticEnvelope(appVersion: appVersion, build: build, events: batch).encoded() else {
-                recordFailure(.invalidResponse)
-                retryNotBefore = now().advanced(by: .seconds(60))
+                recordFailure(.rejected)
+                pending.removeFirst(batch.count)
+                recordDroppedEvents(batch.count)
+                continue
+            }
+            let outcome = await deliverBatch(data)
+            guard !invalidated, !Task.isCancelled else { return }
+            switch outcome {
+            case .acknowledged:
+                // Only appends are allowed while uploading, so this acknowledged prefix
+                // cannot consume newer records. Invalidation above is the sole reset.
+                pending.removeFirst(batch.count)
+            case .dropped:
+                pending.removeFirst(batch.count)
+                recordDroppedEvents(batch.count)
+            case .retryLater:
                 return
             }
-            guard await deliverBatch(data), !invalidated, !Task.isCancelled else { return }
-            // Only appends are allowed while uploading, so this acknowledged prefix
-            // cannot consume newer records. Invalidation above is the sole reset.
-            pending.removeFirst(batch.count)
         }
     }
 
-    private func deliverBatch(_ data: Data) async -> Bool {
-        var succeeded = false
+    private func deliverBatch(_ data: Data) async -> BatchDeliveryOutcome {
+        var outcome: BatchDeliveryOutcome = .retryLater
         defer {
-            if !succeeded, !invalidated {
+            if outcome == .retryLater, !invalidated {
                 // Retain unacknowledged records. A later trigger, not this task,
                 // may retry after cooldown; never spin on a failing endpoint.
                 retryNotBefore = now().advanced(by: .seconds(60))
             }
         }
         for attempt in 0...3 {
-            guard await waitForUploadSlot() else { return false }
+            guard await waitForUploadSlot() else { return .retryLater }
             let result = await uploader.upload(data)
-            guard !invalidated, !Task.isCancelled else { return false }
+            guard !invalidated, !Task.isCancelled else { return .retryLater }
             guard case .failure(let error) = result else {
-                succeeded = true
+                outcome = .acknowledged
                 lastUploadFailure = nil
                 retryNotBefore = nil
-                return true
+                return .acknowledged
             }
             recordFailure(error)
-            if error == .unauthorized || error == .sessionUnavailable {
-                invalidate()
-                return false
+            if error == .rejected {
+                outcome = .dropped
+                return .dropped
             }
-            guard attempt < 3, [.network, .rateLimited, .invalidResponse].contains(error) else { return false }
+            if error == .unauthorized || error == .sessionUnavailable {
+                return .retryLater
+            }
+            guard attempt < 3, [.network, .rateLimited, .serverError, .invalidResponse].contains(error) else {
+                return .retryLater
+            }
             // Retries reuse the exact bytes/IDs for idempotent server indexing.
-            do { try await retrySleep(.seconds([15, 30, 60][attempt])) } catch { return false }
+            do { try await retrySleep(.seconds([15, 30, 60][attempt])) } catch { return .retryLater }
         }
-        return false
+        return .retryLater
     }
 
     private func waitForUploadSlot() async -> Bool {
-        if let lastUploadAt {
+        if bypassNextUploadInterval {
+            bypassNextUploadInterval = false
+        } else if let lastUploadAt {
             let remaining = now().duration(to: lastUploadAt.advanced(by: Self.uploadInterval))
             if remaining > .zero {
-                do { try await retrySleep(remaining) } catch { return false }
+                let sleepTask = Task { try await retrySleep(remaining) }
+                uploadSlotSleepTask = sleepTask
+                defer { uploadSlotSleepTask = nil }
+                do {
+                    try await sleepTask.value
+                } catch {
+                    guard bypassNextUploadInterval, !invalidated, !Task.isCancelled else { return false }
+                    bypassNextUploadInterval = false
+                }
             }
         }
         guard !invalidated, !Task.isCancelled else { return false }
         lastUploadAt = now()
         return true
+    }
+
+    private func recordDroppedEvents(_ count: Int) {
+        if droppedEventCount <= Int.max - count {
+            droppedEventCount += count
+        } else {
+            droppedEventCount = Int.max
+        }
     }
 
     private func recordFailure(_ error: JunchatDiagnosticsUploadError) {
@@ -214,7 +269,7 @@ final class CallDiagnosticRecorder {
     }
 
     func flush() {
-        Task { await collector.flush() }
+        runBackgroundFlush(bypassUploadInterval: false)
     }
 
     func finish() {
@@ -222,6 +277,30 @@ final class CallDiagnosticRecorder {
         record(stage: .lifecycle, status: .ended, state: .ended)
         ended = true
         webSequences.removeAll()
-        flush()
+        runBackgroundFlush(bypassUploadInterval: true)
+    }
+
+    private func runBackgroundFlush(bypassUploadInterval: Bool) {
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        var hasEnded = false
+        let endBackgroundTask: @MainActor () -> Void = {
+            guard !hasEnded else { return }
+            hasEnded = true
+            guard taskID != .invalid else { return }
+            let idToEnd = taskID
+            taskID = .invalid
+            UIApplication.shared.endBackgroundTask(idToEnd)
+        }
+        var flushTask: Task<Void, Never>?
+        taskID = UIApplication.shared.beginBackgroundTask(withName: "CallDiagnosticsFlush") {
+            Task { @MainActor in
+                flushTask?.cancel()
+                endBackgroundTask()
+            }
+        }
+        flushTask = Task { @MainActor [collector] in
+            defer { endBackgroundTask() }
+            await collector.flush(bypassUploadInterval: bypassUploadInterval)
+        }
     }
 }

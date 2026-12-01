@@ -15,6 +15,8 @@ typealias MessageForwardingScreenViewModelType = StateStoreViewModel<MessageForw
 class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, MessageForwardingScreenViewModelProtocol {
     private let forwardingBatch: MessageForwardingBatch
     private let clientProxy: ClientProxyProtocol
+    private let privacyModeService: PrivacyModeServiceProtocol
+    private let privacyModeAuthorityTimeout: Duration
     private let roomSummaryProvider: RoomSummaryProviderProtocol
     private let userIndicatorController: UserIndicatorControllerProtocol
     private let ledgerStore: MessageForwardingLedgerStoreProtocol
@@ -38,10 +40,13 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
          userIndicatorController: UserIndicatorControllerProtocol,
          ledgerStore: MessageForwardingLedgerStoreProtocol = MessageForwardingLedgerStore(userDefaults: AppSettings.sharedUserDefaults),
          ledgerOwner: MessageForwardingLedgerOwner = .init(),
-         notificationCenter: NotificationCenter = .default) {
+         notificationCenter: NotificationCenter = .default,
+         privacyModeAuthorityTimeout: Duration = PrivacyModeSendAuthorityGate.defaultTimeout) {
         self.forwardingBatch = forwardingBatch
         forwardingOperations = forwardingBatch.items.map { MessageForwardingOperation(item: $0) }
         clientProxy = userSession.clientProxy
+        privacyModeService = userSession.privacyModeService
+        self.privacyModeAuthorityTimeout = privacyModeAuthorityTimeout
         self.roomSummaryProvider = roomSummaryProvider
         self.userIndicatorController = userIndicatorController
         self.ledgerStore = ledgerStore
@@ -226,6 +231,16 @@ class MessageForwardingScreenViewModel: MessageForwardingScreenViewModelType, Me
             MXLog.error("Failed retrieving the destination room for message forwarding.")
             markUnqueuedOperationsAsFailed()
             return finishForwardingAttempt(roomID: roomID)
+        }
+
+        if shouldCancelForwarding(generation: generation) {
+            return await cancelQueuedOperations()
+        }
+
+        guard await PrivacyModeSendAuthorityGate.resolve(privacyModeService: privacyModeService,
+                                                         roomID: roomID,
+                                                         authorityTimeout: privacyModeAuthorityTimeout) != nil else {
+            return await cancelQueuedOperations()
         }
 
         if shouldCancelForwarding(generation: generation) {

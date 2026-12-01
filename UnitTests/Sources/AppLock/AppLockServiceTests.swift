@@ -6,9 +6,11 @@
 // Please see LICENSE files in the repository root for full details.
 //
 
+import Combine
 @testable import ElementX
 import Foundation
 import Testing
+import UIKit
 
 @MainActor
 final class AppLockServiceTests {
@@ -350,5 +352,70 @@ final class AppLockServiceTests {
         
         // Then the attempts counts should both be reset.
         #expect(appSettings.appLockNumberOfPINAttempts == 0, "The PIN attempts should be reset.")
+    }
+}
+
+@MainActor
+struct AppLockFlowCoordinatorTests {
+    @Test
+    func emergencyPINEmitsDisableAccountAndServiceDisabledResetsForSameLaunchReenable() async throws {
+        AppSettings.resetAllSettings()
+        defer { AppSettings.resetAllSettings() }
+        let appSettings = AppSettings()
+        var storedPIN: String?
+        let keychainController = KeychainControllerMock()
+        keychainController.setPINCodeClosure = { storedPIN = $0 }
+        keychainController.removePINCodeClosure = { storedPIN = nil }
+        keychainController.pinCodeClosure = { storedPIN }
+        keychainController.containsPINCodeClosure = { storedPIN != nil }
+        keychainController.containsPINCodeBiometricStateReturnValue = false
+
+        let appLockService = AppLockService(keychainController: keychainController, appSettings: appSettings)
+        guard case .success = appLockService.setupPINCode("2023") else {
+            Issue.record("Expected PIN setup to succeed.")
+            return
+        }
+
+        let notificationCenter = NotificationCenter()
+        let navigationCoordinator = NavigationRootCoordinator()
+        let coordinator = AppLockFlowCoordinator(appLockService: appLockService,
+                                                 navigationCoordinator: navigationCoordinator,
+                                                 notificationCenter: notificationCenter,
+                                                 appSettings: appSettings)
+        var actions = [AppLockFlowCoordinatorAction]()
+        let cancellable = coordinator.actions.sink { actions.append($0) }
+        defer { cancellable.cancel() }
+
+        // Trigger lock screen presentation.
+        notificationCenter.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+
+        let lockScreenCoordinator = try #require(navigationCoordinator.rootCoordinator as? AppLockScreenCoordinator)
+        lockScreenCoordinator.start()
+        actions.removeAll()
+
+        // Entering emergency PIN 7878 must emit only .disableAccountAndForceLogout (not .forceLogout).
+        let disabledAccount = deferFulfillment(coordinator.actions) { $0 == .disableAccountAndForceLogout }
+        lockScreenCoordinator.viewModel.context.pinCode = "7878"
+        try await disabledAccount.fulfill()
+        #expect(actions == [.disableAccountAndForceLogout])
+
+        // Logout disables App Lock -> flow coordinator must leave .loggingOut and emit .unlockApp.
+        actions.removeAll()
+        appLockService.disable()
+        #expect(actions == [.unlockApp])
+
+        // Re-enabling App Lock in the same launch must lock normally on background/foreground.
+        actions.removeAll()
+        guard case .success = appLockService.setupPINCode("2023") else {
+            Issue.record("Expected second PIN setup to succeed.")
+            return
+        }
+        notificationCenter.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        notificationCenter.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+
+        #expect(navigationCoordinator.rootCoordinator is AppLockScreenCoordinator)
+        #expect(actions.contains(.lockApp))
     }
 }

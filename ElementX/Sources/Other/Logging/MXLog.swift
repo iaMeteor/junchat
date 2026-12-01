@@ -160,6 +160,8 @@ enum JunchatErrorReporter {
     }
 
     static func setUploader(_ uploader: JunchatDiagnosticsUploading?) { }
+
+    static func clearPendingCrashMarkers(fileURL: URL? = nil) { }
 }
 #else
 enum JunchatErrorReporter {
@@ -188,6 +190,13 @@ enum JunchatErrorReporter {
             if installed, uploader != nil {
                 uploadPendingCrashMarkers()
             }
+        }
+    }
+
+    static func clearPendingCrashMarkers(fileURL: URL? = nil) {
+        queue.sync {
+            recentReports.removeAll()
+            try? FileManager.default.removeItem(at: fileURL ?? pendingCrashFile)
         }
     }
     

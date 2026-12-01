@@ -93,7 +93,7 @@ struct JunchatRoomMembershipServiceTests {
     }
 
     @Test
-    func disabledRolloutMakesNoRequestsButRetainsConfirmedSuppression() async throws {
+    func disabledRolloutMakesNoRequestsAndClearsStaleSuppression() async throws {
         let suite = "JunchatRoomMembershipTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -104,6 +104,31 @@ struct JunchatRoomMembershipServiceTests {
         }
         let service = JunchatRoomMembershipService(userID: session.userId, reader: reader, defaults: defaults, isEnabled: false)
         await service.refresh([roomID], force: true)
+        #expect(service.excludedRoomIDs.isEmpty)
+        #expect(defaults.stringArray(forKey: "junchat.roomMembership.excluded.v1.\(session.userId)") == nil)
+    }
+
+    @Test
+    func failedRefreshDoesNotSuppressImmediateRetry() async throws {
+        let suite = "JunchatRoomMembershipTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = session
+        let data = payload()
+        let attempts = MembershipAttemptCounter()
+        let reader = JunchatRoomMembershipReader(sessionProvider: { session }, send: { request in
+            let attempt = await attempts.increment()
+            let url = try #require(request.url)
+            let status = attempt == 1 ? 500 : 200
+            return try (data, #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        })
+        let service = JunchatRoomMembershipService(userID: session.userId, reader: reader, defaults: defaults)
+
+        await service.refresh([roomID])
+        #expect(service.excludedRoomIDs.isEmpty)
+
+        await service.refresh([roomID])
+        #expect(await attempts.count == 2)
         #expect(service.excludedRoomIDs == [roomID])
     }
 
@@ -190,5 +215,14 @@ private actor MembershipResponseGate {
         let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
         continuation?.resume(returning: (data, response))
         continuation = nil
+    }
+}
+
+private actor MembershipAttemptCounter {
+    private(set) var count = 0
+
+    func increment() -> Int {
+        count += 1
+        return count
     }
 }

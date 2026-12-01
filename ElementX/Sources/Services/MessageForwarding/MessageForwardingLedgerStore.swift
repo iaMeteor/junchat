@@ -138,9 +138,17 @@ extension MessageForwardingLedgerStoreProtocol {
 }
 
 struct MessageForwardingLedgerStore: MessageForwardingLedgerStoreProtocol {
-    private static let keyPrefix = "junchat.message-forwarding-ledger.v1."
+    static let keyPrefix = "junchat.message-forwarding-ledger.v1."
     static let defaultMaximumEntryCount = 1000
     private static let mutationLock = NSLock()
+
+    static func clearAll(in userDefaults: UserDefaults) {
+        mutationLock.withLock {
+            for key in userDefaults.dictionaryRepresentation().keys where key.hasPrefix(keyPrefix) {
+                userDefaults.removeObject(forKey: key)
+            }
+        }
+    }
 
     private let userDefaults: UserDefaults
     private let storage: UserDefaultsStorage<Ledger>

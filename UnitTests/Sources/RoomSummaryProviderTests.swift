@@ -184,6 +184,78 @@ final class RoomSummaryProviderTests {
         try await restored.fulfill()
     }
 
+    @Test
+    func setRoomListDoesNotOverwriteNewerLoadingStateListenerUpdate() async throws {
+        AppSettings.resetAllSettings()
+        appSettings = AppSettings()
+        let stateEventStringBuilder = RoomStateEventStringBuilder(userID: "@me:matrix.org")
+        let attributedStringBuilder = AttributedStringBuilder(mentionBuilder: MentionBuilder())
+        let eventStringBuilder = RoomEventStringBuilder(stateEventStringBuilder: stateEventStringBuilder,
+                                                        messageEventStringBuilder: RoomMessageEventStringBuilder(attributedStringBuilder: attributedStringBuilder,
+                                                                                                                 style: .senderPrefixed),
+                                                        shouldPrefixSenderName: true)
+        roomSummaryProvider = RoomSummaryProvider(roomListService: RoomListServiceSDKMock(),
+                                                  eventStringBuilder: eventStringBuilder,
+                                                  name: "Test",
+                                                  notificationSettings: NotificationSettingsProxyMock(with: .init()),
+                                                  appSettings: appSettings)
+        dynamicEntriesController = RoomListDynamicEntriesControllerSDKMock()
+        dynamicEntriesController.setFilterKindReturnValue = true
+        let dynamicAdaptersResult = RoomListEntriesWithDynamicAdaptersResultSDKMock()
+        dynamicAdaptersResult.controllerReturnValue = dynamicEntriesController
+        roomList = RoomListSDKMock()
+        roomList.entriesWithDynamicAdaptersPageSizeListenerReturnValue = dynamicAdaptersResult
+        roomList.loadingStateListenerClosure = { listener in
+            listener.onUpdate(state: .loaded(maximumNumberOfRooms: 7))
+            return .init(state: .notLoaded, stateStream: .init(noHandle: .init()))
+        }
+
+        let loaded = deferFulfillment(roomSummaryProvider.statePublisher) {
+            if case .loaded(totalNumberOfRooms: 7) = $0 { return true }
+            return false
+        }
+        roomSummaryProvider.setRoomList(roomList)
+        try await loaded.fulfill()
+        try await Task.sleep(for: .milliseconds(50))
+
+        guard case .loaded(totalNumberOfRooms: 7) = roomSummaryProvider.statePublisher.value else {
+            Issue.record("Expected state to stay loaded with 7 rooms.")
+            return
+        }
+    }
+
+    @Test
+    func unavailableRoomSummaryRecoveryRetriesOnlyUnavailableRoomWithoutRebuildingHealthyRooms() async throws {
+        setup()
+        let healthy = room(id: "!healthy:example.org")
+        let flaky = RoomSDKMock()
+        flaky.idReturnValue = "!flaky:example.org"
+        flaky.latestEventReturnValue = .some(.none)
+        var shouldFail = true
+        let recoveredInfo = try #require(room(id: "!flaky:example.org").roomInfoReturnValue)
+        flaky.roomInfoClosure = {
+            if shouldFail {
+                throw SummaryTestError.unavailable
+            }
+            return recoveredInfo
+        }
+
+        let listener = try #require(roomList.entriesWithDynamicAdaptersPageSizeListenerReceivedArguments?.listener)
+        let initial = deferFulfillment(roomSummaryProvider.roomListPublisher) { $0.count == 2 }
+        listener.onUpdate(roomEntriesUpdate: [.reset(values: [healthy, flaky])])
+        try await initial.fulfill()
+        #expect(roomSummaryProvider.roomListPublisher.value.map(\.hasLoadedDetails) == [true, false])
+
+        let healthyReadsBeforeRetry = healthy.roomInfoCallsCount
+        shouldFail = false
+        let recovered = deferFulfillment(roomSummaryProvider.roomListPublisher) {
+            $0.count == 2 && $0.allSatisfy(\.hasLoadedDetails)
+        }
+        try await recovered.fulfill()
+
+        #expect(healthy.roomInfoCallsCount == healthyReadsBeforeRetry)
+    }
+
     private func room(id: String, membership: Membership = .joined) -> RoomSDKMock {
         let room = RoomSDKMock()
         room.idReturnValue = id

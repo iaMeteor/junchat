@@ -129,6 +129,17 @@ class TimelineTableViewController: UIViewController {
             }
         }
     }
+
+    var latestVisibleEventID: TimelineItemIdentifier?
+
+    var latestFilteredTailItemID: TimelineItemIdentifier? {
+        didSet {
+            guard latestFilteredTailItemID != oldValue, latestFilteredTailItemID != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.sendLastVisibleItemReadReceipt()
+            }
+        }
+    }
     
     /// The focussed event if navigating to an event permalink within the room.
     var focussedEvent: TimelineState.FocussedEvent? {
@@ -640,10 +651,15 @@ class TimelineTableViewController: UIViewController {
     private func sendLastVisibleItemReadReceipt() {
         // Find the last visible timeline item and send a read receipt for it
         let visibleItemIDs = visibleItemIdentifiers()
+        let isAtBottom = tableView.contentOffset.y <= 0
         guard let visibleItemID = Self.readReceiptItemIdentifier(in: visibleItemIDs,
                                                                  isTimelineVisible: isTimelineVisible,
                                                                  isTimelineContentVisible: isTimelineContentVisible,
-                                                                 isFocussedScrollPending: focussedScrollRequestState.isPending) else { return }
+                                                                 isFocussedScrollPending: focussedScrollRequestState.isPending,
+                                                                 isLive: isLive,
+                                                                 isScrolledToBottom: isAtBottom,
+                                                                 latestVisibleEventID: latestVisibleEventID,
+                                                                 latestFilteredTailItemID: latestFilteredTailItemID) else { return }
         coordinator.send(viewAction: .sendReadReceiptIfNeeded(visibleItemID))
     }
 
@@ -660,10 +676,22 @@ class TimelineTableViewController: UIViewController {
     static func readReceiptItemIdentifier(in visibleItemIdentifiers: [TimelineItemIdentifier],
                                           isTimelineVisible: Bool,
                                           isTimelineContentVisible: Bool,
-                                          isFocussedScrollPending: Bool) -> TimelineItemIdentifier? {
+                                          isFocussedScrollPending: Bool,
+                                          isLive: Bool = false,
+                                          isScrolledToBottom: Bool = false,
+                                          latestVisibleEventID: TimelineItemIdentifier? = nil,
+                                          latestFilteredTailItemID: TimelineItemIdentifier? = nil) -> TimelineItemIdentifier? {
         guard isTimelineVisible, isTimelineContentVisible, !isFocussedScrollPending else { return nil }
 
-        return visibleItemIdentifiers.first { $0.eventID != nil }
+        let visibleItemID = visibleItemIdentifiers.first { $0.eventID != nil }
+        if isLive,
+           isScrolledToBottom,
+           let latestFilteredTailItemID,
+           latestFilteredTailItemID.eventID != nil,
+           visibleItemID == nil || visibleItemID == latestVisibleEventID {
+            return latestFilteredTailItemID
+        }
+        return visibleItemID
     }
 }
 

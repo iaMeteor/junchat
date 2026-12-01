@@ -18,15 +18,23 @@ class TimelineController: TimelineControllerProtocol {
     private let timelineItemFactory: RoomTimelineItemFactoryProtocol
     private let mediaProvider: MediaProviderProtocol
     private let appSettings: AppSettings
+    private let privacyModeService: PrivacyModeServiceProtocol?
+    private let privacyModeAuthorityTimeout: Duration
     private let readReceiptRetryClock: any Clock<Duration>
 
-    private struct ReadReceiptRequest: Hashable {
+    private struct ReadReceiptLane: Hashable {
         let providerGeneration: UInt
-        let eventID: String
         let isPublic: Bool
     }
 
-    private var pendingReadReceipts = Set<ReadReceiptRequest>()
+    private struct ReadReceiptLaneState {
+        var generation: UInt = 0
+        var activeEventID: String?
+        var activeSleepTask: Task<Void, Error>?
+        var latestConfirmedEventID: String?
+    }
+
+    private var readReceiptLanes = [ReadReceiptLane: ReadReceiptLaneState]()
     
     let callbacks = PassthroughSubject<TimelineControllerCallback, Never>()
     
@@ -72,12 +80,16 @@ class TimelineController: TimelineControllerProtocol {
          timelineItemFactory: RoomTimelineItemFactoryProtocol,
          mediaProvider: MediaProviderProtocol,
          appSettings: AppSettings,
+         privacyModeService: PrivacyModeServiceProtocol? = nil,
+         privacyModeAuthorityTimeout: Duration = PrivacyModeSendAuthorityGate.defaultTimeout,
          readReceiptRetryClock: any Clock<Duration> = ContinuousClock()) {
         self.roomProxy = roomProxy
         liveTimelineItemProvider = timelineProxy.timelineItemProvider
         self.timelineItemFactory = timelineItemFactory
         self.mediaProvider = mediaProvider
         self.appSettings = appSettings
+        self.privacyModeService = privacyModeService
+        self.privacyModeAuthorityTimeout = privacyModeAuthorityTimeout
         self.readReceiptRetryClock = readReceiptRetryClock
         
         activeTimeline = timelineProxy
@@ -222,35 +234,107 @@ class TimelineController: TimelineControllerProtocol {
     func sendReadReceipt(for itemID: TimelineItemIdentifier) async {
         guard !Task.isCancelled, let eventID = itemID.eventID else { return }
 
-        let request = ReadReceiptRequest(providerGeneration: activeProviderGeneration,
-                                         eventID: eventID,
-                                         isPublic: appSettings.sharePresence)
-        guard pendingReadReceipts.insert(request).inserted else { return }
-        defer { pendingReadReceipts.remove(request) }
+        let lane = ReadReceiptLane(providerGeneration: activeProviderGeneration,
+                                   isPublic: appSettings.sharePresence)
+        var laneState = readReceiptLanes[lane] ?? ReadReceiptLaneState()
+        if laneState.activeEventID == eventID {
+            return
+        }
+        if let latestConfirmedEventID = laneState.latestConfirmedEventID,
+           isEvent(eventID, olderThan: latestConfirmedEventID, inProviderGeneration: lane.providerGeneration) {
+            return
+        }
+        if let activeEventID = laneState.activeEventID,
+           isEvent(eventID, olderThan: activeEventID, inProviderGeneration: lane.providerGeneration) {
+            return
+        }
+
+        // Cancel any superseded older retry on this lane so out-of-order wakeups cannot regress m.read / m.fully_read.
+        laneState.activeSleepTask?.cancel()
+        laneState.activeSleepTask = nil
+        laneState.generation &+= 1
+        let generation = laneState.generation
+        laneState.activeEventID = eventID
+        readReceiptLanes[lane] = laneState
+
+        defer {
+            if readReceiptLanes[lane]?.generation == generation {
+                readReceiptLanes[lane]?.activeEventID = nil
+                readReceiptLanes[lane]?.activeSleepTask = nil
+            }
+        }
 
         // Retry only the observed event on its original timeline, even if the user navigates away.
         let timeline = activeTimeline
-        let receiptType: MatrixRustSDK.ReceiptType = request.isPublic ? .read : .readPrivate
+        let receiptType: MatrixRustSDK.ReceiptType = lane.isPublic ? .read : .readPrivate
         // Advance the unread divider only after the read receipt succeeds, never to the room tip.
         for type in [receiptType, .fullyRead] {
-            var didSend = false
-            for attempt in 0..<3 {
-                guard !Task.isCancelled else { return }
-                if attempt > 0 {
-                    do {
-                        try await readReceiptRetryClock.sleep(for: .seconds(attempt))
-                    } catch {
-                        return
-                    }
-                }
-                guard !Task.isCancelled else { return }
-                if case .success = await timeline.sendReadReceipt(for: eventID, type: type) {
-                    didSend = true
-                    break
+            guard await sendReceiptWithRetries(for: eventID,
+                                               type: type,
+                                               on: timeline,
+                                               lane: lane,
+                                               generation: generation) else {
+                return
+            }
+            if type == .fullyRead, readReceiptLanes[lane]?.generation == generation {
+                readReceiptLanes[lane]?.latestConfirmedEventID = eventID
+            }
+        }
+    }
+
+    private func sendReceiptWithRetries(for eventID: String,
+                                        type: MatrixRustSDK.ReceiptType,
+                                        on timeline: TimelineProxyProtocol,
+                                        lane: ReadReceiptLane,
+                                        generation: UInt) async -> Bool {
+        for attempt in 0..<3 {
+            guard isCurrentReadReceiptRequest(lane: lane, generation: generation) else { return false }
+            if attempt > 0 {
+                guard await sleepForReadReceiptRetry(attempt: attempt, lane: lane, generation: generation) else {
+                    return false
                 }
             }
-            guard didSend else { return }
+            guard isCurrentReadReceiptRequest(lane: lane, generation: generation) else { return false }
+            if case .success = await timeline.sendReadReceipt(for: eventID, type: type) {
+                return isCurrentReadReceiptRequest(lane: lane, generation: generation)
+            }
         }
+        return false
+    }
+
+    private func sleepForReadReceiptRetry(attempt: Int, lane: ReadReceiptLane, generation: UInt) async -> Bool {
+        let sleepTask = Task {
+            try await readReceiptRetryClock.sleep(for: .seconds(attempt))
+        }
+        readReceiptLanes[lane]?.activeSleepTask = sleepTask
+        defer {
+            if readReceiptLanes[lane]?.generation == generation {
+                readReceiptLanes[lane]?.activeSleepTask = nil
+            }
+        }
+        do {
+            try await withTaskCancellationHandler {
+                try await sleepTask.value
+            } onCancel: {
+                sleepTask.cancel()
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func isCurrentReadReceiptRequest(lane: ReadReceiptLane, generation: UInt) -> Bool {
+        !Task.isCancelled && readReceiptLanes[lane]?.generation == generation
+    }
+
+    private func isEvent(_ candidateEventID: String, olderThan referenceEventID: String, inProviderGeneration providerGeneration: UInt) -> Bool {
+        guard timelineItemsProviderGeneration == providerGeneration,
+              let candidateIndex = timelineItems.firstIndex(where: { $0.id.eventID == candidateEventID }),
+              let referenceIndex = timelineItems.firstIndex(where: { $0.id.eventID == referenceEventID }) else {
+            return false
+        }
+        return candidateIndex < referenceIndex
     }
     
     func processItemAppearance(_ itemID: TimelineItemIdentifier) async {
@@ -464,20 +548,22 @@ class TimelineController: TimelineControllerProtocol {
                    audioInfo: MatrixRustSDK.AudioInfo,
                    caption: String?,
                    requestHandle: @MainActor (SendAttachmentJoinHandleProtocol) -> Void) async -> Result<Void, TimelineControllerError> {
-        await activeTimeline.sendAudio(url: url,
-                                       audioInfo: audioInfo,
-                                       caption: caption,
-                                       requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
+        guard await ensurePrivacyModeAuthorityBeforeSend() else { return .failure(.generic) }
+        return await activeTimeline.sendAudio(url: url,
+                                              audioInfo: audioInfo,
+                                              caption: caption,
+                                              requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
     }
     
     func sendFile(url: URL,
                   fileInfo: MatrixRustSDK.FileInfo,
                   caption: String?,
                   requestHandle: @MainActor (SendAttachmentJoinHandleProtocol) -> Void) async -> Result<Void, TimelineControllerError> {
-        await activeTimeline.sendFile(url: url,
-                                      fileInfo: fileInfo,
-                                      caption: caption,
-                                      requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
+        guard await ensurePrivacyModeAuthorityBeforeSend() else { return .failure(.generic) }
+        return await activeTimeline.sendFile(url: url,
+                                             fileInfo: fileInfo,
+                                             caption: caption,
+                                             requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
     }
     
     func sendImage(url: URL,
@@ -485,11 +571,12 @@ class TimelineController: TimelineControllerProtocol {
                    imageInfo: MatrixRustSDK.ImageInfo,
                    caption: String?,
                    requestHandle: @MainActor (SendAttachmentJoinHandleProtocol) -> Void) async -> Result<Void, TimelineControllerError> {
-        await activeTimeline.sendImage(url: url,
-                                       thumbnailURL: thumbnailURL,
-                                       imageInfo: imageInfo,
-                                       caption: caption,
-                                       requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
+        guard await ensurePrivacyModeAuthorityBeforeSend() else { return .failure(.generic) }
+        return await activeTimeline.sendImage(url: url,
+                                              thumbnailURL: thumbnailURL,
+                                              imageInfo: imageInfo,
+                                              caption: caption,
+                                              requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
     }
     
     func sendVideo(url: URL,
@@ -497,11 +584,12 @@ class TimelineController: TimelineControllerProtocol {
                    videoInfo: MatrixRustSDK.VideoInfo,
                    caption: String?,
                    requestHandle: @MainActor (SendAttachmentJoinHandleProtocol) -> Void) async -> Result<Void, TimelineControllerError> {
-        await activeTimeline.sendVideo(url: url,
-                                       thumbnailURL: thumbnailURL,
-                                       videoInfo: videoInfo,
-                                       caption: caption,
-                                       requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
+        guard await ensurePrivacyModeAuthorityBeforeSend() else { return .failure(.generic) }
+        return await activeTimeline.sendVideo(url: url,
+                                              thumbnailURL: thumbnailURL,
+                                              videoInfo: videoInfo,
+                                              caption: caption,
+                                              requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
     }
     
     func sendLocation(body: String,
@@ -509,22 +597,33 @@ class TimelineController: TimelineControllerProtocol {
                       description: String?,
                       zoomLevel: UInt8?,
                       assetType: AssetType?) async -> Result<Void, TimelineControllerError> {
-        await activeTimeline.sendLocation(body: body, geoURI: geoURI, description: description, zoomLevel: zoomLevel, assetType: assetType).mapError(TimelineControllerError.timelineProxyError)
+        guard await ensurePrivacyModeAuthorityBeforeSend() else { return .failure(.generic) }
+        return await activeTimeline.sendLocation(body: body, geoURI: geoURI, description: description, zoomLevel: zoomLevel, assetType: assetType).mapError(TimelineControllerError.timelineProxyError)
     }
     
     func sendVoiceMessage(url: URL,
                           audioInfo: MatrixRustSDK.AudioInfo,
                           waveform: [Float],
                           requestHandle: @MainActor (SendAttachmentJoinHandleProtocol) -> Void) async -> Result<Void, TimelineControllerError> {
-        await activeTimeline.sendVoiceMessage(url: url,
-                                              audioInfo: audioInfo,
-                                              waveform: waveform, requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
+        guard await ensurePrivacyModeAuthorityBeforeSend() else { return .failure(.generic) }
+        return await activeTimeline.sendVoiceMessage(url: url,
+                                                     audioInfo: audioInfo,
+                                                     waveform: waveform, requestHandle: requestHandle).mapError(TimelineControllerError.timelineProxyError)
     }
     
     // MARK: - Polls
     
     func createPoll(question: String, answers: [String], pollKind: Poll.Kind) async -> Result<Void, TimelineControllerError> {
-        await activeTimeline.createPoll(question: question, answers: answers, pollKind: pollKind).mapError(TimelineControllerError.timelineProxyError)
+        guard await ensurePrivacyModeAuthorityBeforeSend() else { return .failure(.generic) }
+        return await activeTimeline.createPoll(question: question, answers: answers, pollKind: pollKind).mapError(TimelineControllerError.timelineProxyError)
+    }
+
+    private func ensurePrivacyModeAuthorityBeforeSend() async -> Bool {
+        guard let privacyModeService else { return true }
+        return await PrivacyModeSendAuthorityGate.resolve(emergencyPrivacyModeEnabled: appSettings.junchatEmergencyPrivacyModeEnabled,
+                                                          privacyModeService: privacyModeService,
+                                                          roomID: roomID,
+                                                          authorityTimeout: privacyModeAuthorityTimeout) != nil
     }
     
     func editPoll(original eventID: String, question: String, answers: [String], pollKind: Poll.Kind) async -> Result<Void, TimelineControllerError> {

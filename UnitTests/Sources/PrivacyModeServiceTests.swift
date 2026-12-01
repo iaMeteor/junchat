@@ -473,6 +473,37 @@ struct PrivacyModeServiceTests {
         #expect(await concurrencyProbe.maximumConcurrentCount == 3)
     }
 
+    @Test
+    func cancellingTimedOutLoadDoesNotCancelQueuedToggle() async throws {
+        let coordinator = PrivacyModeOperationCoordinator()
+        let loadGate = CancellableLoadGate()
+        let transport = PrivacyModeTransportMock(loadResults: [.success(.present(enabled: false))],
+                                                 setResults: [.success(())])
+        let migrationStore = PrivacyModeMigrationStoreMock()
+        let service = await PrivacyModeService(userID: "@alice:example.org",
+                                               transport: transport,
+                                               migrationStore: migrationStore,
+                                               operationCoordinator: coordinator)
+
+        let loadTask = Task {
+            await coordinator.performLoad(userID: "@alice:example.org", roomID: roomID) {
+                await loadGate.waitUntilCancelled()
+            }
+        }
+        await loadGate.waitUntilStarted()
+
+        let toggleTask = Task {
+            await service.toggle(roomID: roomID)
+        }
+        try await Task.sleep(for: .milliseconds(20))
+
+        await service.cancelLoadAndWait(roomID: roomID)
+
+        #expect(await loadTask.value == nil)
+        #expect(await toggleTask.value == .success(true))
+        #expect(await service.cachedValue(roomID: roomID) == true)
+    }
+
     private func makeMigrationStore(legacyRoomIDs: Set<String>) throws -> PrivacyModeMigrationStore {
         let suiteName = "PrivacyModeServiceTests-\(UUID().uuidString)"
         let userDefaults = try #require(UserDefaults(suiteName: suiteName))
@@ -595,6 +626,36 @@ private actor PrivacyModeRemoteStateTransport: PrivacyModeTransportProtocol {
     func setEnabled(_ enabled: Bool, roomID: String) async -> Result<Void, PrivacyModeTransportError> {
         await remoteState.setEnabled(enabled)
         return .success(())
+    }
+}
+
+private actor CancellableLoadGate {
+    private var started = false
+    private var startedWaiters = [CheckedContinuation<Void, Never>]()
+    private var loadContinuation: CheckedContinuation<Result<Bool, PrivacyModeServiceError>, Never>?
+
+    func waitUntilStarted() async {
+        guard !started else { return }
+        await withCheckedContinuation { startedWaiters.append($0) }
+    }
+
+    func waitUntilCancelled() async -> Result<Bool, PrivacyModeServiceError> {
+        started = true
+        startedWaiters.forEach { $0.resume() }
+        startedWaiters.removeAll()
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                loadContinuation = continuation
+            }
+        } onCancel: {
+            Task { await self.cancelLoad() }
+        }
+    }
+
+    private func cancelLoad() {
+        loadContinuation?.resume(returning: .failure(.cancelled))
+        loadContinuation = nil
     }
 }
 

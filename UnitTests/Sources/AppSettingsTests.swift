@@ -143,6 +143,7 @@ struct AppSettingsTests {
         #expect(settings.oidcRedirectURL == URL(string: "https://canary.junchat.yyzs120.cn/oidc/login"))
         #expect(settings.pushGatewayBaseURL == URL(string: "https://canary.junchat.yyzs120.cn/push"))
         #expect(settings.pushGatewayNotifyEndpoint == URL(string: "https://canary.junchat.yyzs120.cn/_matrix/push/v1/notify?junchat-sygnal=canary"))
+        #expect(settings.accountDisableURL == URL(string: "https://canary.junchat.yyzs120.cn/junchat-push/account/disable-self"))
         #expect(settings.diagnosticsEndpoint == URL(string: "https://canary.junchat.yyzs120.cn/diagnostics/api/events"))
         #expect(settings.backgroundAppRefreshTaskIdentifier == "com.heyujk.junchat.canary.background.refresh")
         #expect(settings.bugReportRageshakeURL.publisher.value == RageshakeConfiguration.disabled)
@@ -153,6 +154,53 @@ struct AppSettingsTests {
         let settings = AppSettings(serverEnvironment: .production)
 
         #expect(settings.pushGatewayNotifyEndpoint == URL(string: "https://sygnal-junchat.yyzs120.cn/_matrix/push/v1/notify?junchat-sygnal=v2&junchat-badge=messages-v1"))
+        #expect(settings.accountDisableURL == URL(string: "https://junchat.yyzs120.cn/junchat-push/account/disable-self"))
+    }
+
+    @Test
+    func resetSessionSpecificSettingsClearsSessionScopedStateAndForwardingLedger() {
+        let userDefaults = AppSettings.sharedUserDefaults
+        let settings = AppSettings()
+        settings.hasRunIdentityConfirmationOnboarding = true
+        settings.pusherPushKey = "push-key"
+        settings.pusherProfileTag = "profile-tag"
+        settings.seenInvites = ["!invite:junchat.yyzs120.cn"]
+        settings.hasDismissedChatBackupBanner = true
+        settings.liveLocationSharingTimeoutDatesByRoomID = ["!room:junchat.yyzs120.cn": Date().addingTimeInterval(600)]
+        settings.junchatEmergencyPrivacyModeEnabled = true
+
+        let ledger = MessageForwardingLedgerStore(userDefaults: userDefaults)
+        let forwardingItem = MessageForwardingItem(id: .event(uniqueID: .init("$evt"), eventOrTransactionID: .eventID("$evt")),
+                                                   roomID: "!source:junchat.yyzs120.cn",
+                                                   content: .init(noHandle: .init()))
+        #expect(ledger.reserveAdmissions(owner: .init(),
+                                         accountID: "@alice:junchat.yyzs120.cn",
+                                         destinationRoomID: "!room:junchat.yyzs120.cn",
+                                         items: [forwardingItem]) == .stored)
+
+        AppSettings.resetSessionSpecificSettings(userDefaults: userDefaults)
+
+        let reloaded = AppSettings()
+        #expect(!reloaded.hasRunIdentityConfirmationOnboarding)
+        #expect(reloaded.pusherPushKey == nil)
+        #expect(reloaded.pusherProfileTag == nil)
+        #expect(reloaded.seenInvites.isEmpty)
+        #expect(!reloaded.hasDismissedChatBackupBanner)
+        #expect(reloaded.liveLocationSharingTimeoutDatesByRoomID.isEmpty)
+        #expect(!reloaded.junchatEmergencyPrivacyModeEnabled)
+        #expect(userDefaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(MessageForwardingLedgerStore.keyPrefix) }.isEmpty)
+    }
+
+    @Test
+    func clearPendingCrashMarkersRemovesCrashMarkerFile() throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pending-crashes-\(UUID().uuidString).jsonl")
+        try Data("{\"crash\":true}\n".utf8).write(to: fileURL)
+        #expect(FileManager.default.fileExists(atPath: fileURL.path))
+
+        JunchatErrorReporter.clearPendingCrashMarkers(fileURL: fileURL)
+
+        #expect(!FileManager.default.fileExists(atPath: fileURL.path))
     }
     
     @Test

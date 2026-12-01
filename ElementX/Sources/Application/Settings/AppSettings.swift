@@ -313,7 +313,21 @@ final class AppSettings {
 
     static func resetSessionSpecificSettings(userDefaults: UserDefaults = store) {
         MXLog.warning("Resetting the user session specific AppSettings.")
-        userDefaults.removeObject(forKey: UserDefaultsKeys.hasRunIdentityConfirmationOnboarding.rawValue)
+        let sessionSpecificKeys: [UserDefaultsKeys] = [
+            .hasRunIdentityConfirmationOnboarding,
+            .pusherPushKey,
+            .pusherProfileTag,
+            .seenInvites,
+            .hasDismissedChatBackupBanner,
+            .liveLocationSharingTimeoutDatesByRoomID,
+            .junchatEmergencyPrivacyModeEnabled
+        ]
+        for key in sessionSpecificKeys {
+            userDefaults.removeObject(forKey: key.rawValue)
+        }
+        #if IS_MAIN_APP
+        MessageForwardingLedgerStore.clearAll(in: userDefaults)
+        #endif
     }
 
     static func configureWithSuiteName(_ name: String) {
@@ -341,6 +355,7 @@ final class AppSettings {
         oidcRedirectURL = serverEnvironment.oidcRedirectURL
         pushGatewayBaseURL = serverEnvironment.pushGatewayBaseURL
         pushGatewayNotifyEndpoint = serverEnvironment.pushGatewayNotifyURL
+        accountDisableURL = serverEnvironment.accountDisableURL
         diagnosticsEndpoint = serverEnvironment.diagnosticsEndpoint
         let rageshakeConfiguration: RageshakeConfiguration
         if serverEnvironment.rageshakeEnabled,
@@ -524,6 +539,7 @@ final class AppSettings {
 
     private(set) var pushGatewayBaseURL: URL
     private(set) var pushGatewayNotifyEndpoint: URL
+    private(set) var accountDisableURL: URL
 
     private(set) var diagnosticsEndpoint: URL
 

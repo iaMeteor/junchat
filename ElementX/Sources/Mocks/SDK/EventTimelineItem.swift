@@ -25,6 +25,8 @@ struct EventTimelineItemSDKMockConfiguration {
                                                                inReplyTo: nil,
                                                                threadRoot: nil,
                                                                threadSummary: nil))
+    var originalJSON: String?
+    var latestEditJSON: String?
     var latestJSON: String?
 }
 
@@ -35,7 +37,10 @@ extension EventTimelineItem {
         let lazyProvider = LazyTimelineItemProviderSDKMock()
         lazyProvider.containsOnlyEmojisReturnValue = false
         lazyProvider.getShieldsStrictReturnValue = ShieldState.none
-        lazyProvider.latestJsonReturnValue = configuration.latestJSON
+        lazyProvider.debugInfoReturnValue = EventTimelineItemDebugInfo(model: "",
+                                                                       originalJson: configuration.originalJSON,
+                                                                       latestEditJson: configuration.latestEditJSON)
+        lazyProvider.latestJsonReturnValue = configuration.latestJSON ?? configuration.latestEditJSON ?? configuration.originalJSON
 
         self.init(isRemote: configuration.isRemote,
                   eventOrTransactionId: eventOrTransactionID,

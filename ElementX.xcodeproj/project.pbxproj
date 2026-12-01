@@ -10010,6 +10010,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.5;
+				JUNCHAT_ACCOUNT_DISABLE_URL = "https://junchat.yyzs120.cn/junchat-push/account/disable-self";
 				JUNCHAT_ASSOCIATED_DOMAIN = junchat.yyzs120.cn;
 				JUNCHAT_BACKGROUND_APP_REFRESH_TASK_IDENTIFIER = com.heyujk.junchat.background.refresh;
 				JUNCHAT_DIAGNOSTICS_ENDPOINT = "https://junchat.yyzs120.cn/junchat-errors/api/v2/uploads";
@@ -10432,6 +10433,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.5;
+				JUNCHAT_ACCOUNT_DISABLE_URL = "https://junchat.yyzs120.cn/junchat-push/account/disable-self";
 				JUNCHAT_ASSOCIATED_DOMAIN = junchat.yyzs120.cn;
 				JUNCHAT_BACKGROUND_APP_REFRESH_TASK_IDENTIFIER = com.heyujk.junchat.background.refresh;
 				JUNCHAT_DIAGNOSTICS_ENDPOINT = "https://junchat.yyzs120.cn/junchat-errors/api/v2/uploads";
@@ -10517,6 +10519,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 18.5;
+				JUNCHAT_ACCOUNT_DISABLE_URL = "https://junchat.yyzs120.cn/junchat-push/account/disable-self";
 				JUNCHAT_ASSOCIATED_DOMAIN = junchat.yyzs120.cn;
 				JUNCHAT_BACKGROUND_APP_REFRESH_TASK_IDENTIFIER = com.heyujk.junchat.background.refresh;
 				JUNCHAT_DIAGNOSTICS_ENDPOINT = "https://junchat.yyzs120.cn/junchat-errors/api/v2/uploads";

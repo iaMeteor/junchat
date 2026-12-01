@@ -10,6 +10,12 @@ import Foundation
 import MatrixRustSDK
 
 struct TimelineControllerFactory: TimelineControllerFactoryProtocol {
+    private let privacyModeService: PrivacyModeServiceProtocol?
+
+    init(privacyModeService: PrivacyModeServiceProtocol? = nil) {
+        self.privacyModeService = privacyModeService
+    }
+
     func buildTimelineController(roomProxy: JoinedRoomProxyProtocol,
                                  initialFocussedEventID: String?,
                                  timelineItemFactory: RoomTimelineItemFactoryProtocol,
@@ -19,7 +25,8 @@ struct TimelineControllerFactory: TimelineControllerFactoryProtocol {
                            initialFocussedEventID: initialFocussedEventID,
                            timelineItemFactory: timelineItemFactory,
                            mediaProvider: mediaProvider,
-                           appSettings: ServiceLocator.shared.settings)
+                           appSettings: ServiceLocator.shared.settings,
+                           privacyModeService: privacyModeService)
     }
     
     func buildThreadTimelineController(threadRootEventID: String,
@@ -34,7 +41,8 @@ struct TimelineControllerFactory: TimelineControllerFactoryProtocol {
                                                initialFocussedEventID: initialFocussedEventID,
                                                timelineItemFactory: timelineItemFactory,
                                                mediaProvider: mediaProvider,
-                                               appSettings: ServiceLocator.shared.settings))
+                                               appSettings: ServiceLocator.shared.settings,
+                                               privacyModeService: privacyModeService))
         case .failure(let error):
             return .failure(.roomProxyError(error))
         }
@@ -50,7 +58,8 @@ struct TimelineControllerFactory: TimelineControllerFactoryProtocol {
                                                initialFocussedEventID: nil,
                                                timelineItemFactory: timelineItemFactory,
                                                mediaProvider: mediaProvider,
-                                               appSettings: ServiceLocator.shared.settings))
+                                               appSettings: ServiceLocator.shared.settings,
+                                               privacyModeService: privacyModeService))
         case .failure(let error):
             return .failure(.roomProxyError(error))
         }
@@ -69,7 +78,8 @@ struct TimelineControllerFactory: TimelineControllerFactoryProtocol {
                                                initialFocussedEventID: nil,
                                                timelineItemFactory: timelineItemFactory,
                                                mediaProvider: mediaProvider,
-                                               appSettings: ServiceLocator.shared.settings))
+                                               appSettings: ServiceLocator.shared.settings,
+                                               privacyModeService: privacyModeService))
         case .failure(let error):
             return .failure(.roomProxyError(error))
         }

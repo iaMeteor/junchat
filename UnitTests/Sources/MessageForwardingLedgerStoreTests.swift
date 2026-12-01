@@ -553,6 +553,28 @@ struct MessageForwardingLedgerStoreTests {
         #expect(storedCounts == Array(repeating: 1, count: 50))
     }
 
+    @Test
+    func clearAllRemovesPersistedLedgerKeysWithoutTouchingUnrelatedDefaults() throws {
+        let testDefaults = try makeTestDefaults()
+        defer { testDefaults.cleanup() }
+        let store = MessageForwardingLedgerStore(userDefaults: testDefaults.userDefaults)
+        let item = makeItem(eventID: "$logout-clear")
+        testDefaults.userDefaults.set("keep-me", forKey: "unrelated.preference.key")
+        #expect(store.reserveAdmissions(owner: .init(),
+                                        accountID: "@alice:example.org",
+                                        destinationRoomID: "!destination:example.org",
+                                        items: [item]) == .stored)
+
+        MessageForwardingLedgerStore.clearAll(in: testDefaults.userDefaults)
+
+        let domain = testDefaults.userDefaults.persistentDomain(forName: testDefaults.suiteName) ?? [:]
+        #expect(domain["unrelated.preference.key"] as? String == "keep-me")
+        #expect(domain.keys.filter { $0.hasPrefix(MessageForwardingLedgerStore.keyPrefix) }.isEmpty)
+        #expect(store.state(accountID: "@alice:example.org",
+                            destinationRoomID: "!destination:example.org",
+                            item: item) == nil)
+    }
+
     private func makeItem(eventID: String, sourceRoomID: String = "!source:example.org") -> MessageForwardingItem {
         MessageForwardingItem(id: .event(uniqueID: .init(eventID), eventOrTransactionID: .eventID(eventID)),
                               roomID: sourceRoomID,

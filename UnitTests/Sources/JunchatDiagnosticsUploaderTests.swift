@@ -530,6 +530,54 @@ struct JunchatDiagnosticsUploaderTests {
         #expect(failure(from: oversized) == .responseTooLarge)
     }
 
+    @Test(arguments: [400, 409, 413])
+    func mapsPermanentClientRejectionsToRejected(_ statusCode: Int) async throws {
+        let uploader = makeUploader()
+        recorder.setResults([
+            .response(statusCode: 201,
+                      data: uploadSessionJSON(token: "call-token", expiresAt: now.addingTimeInterval(300))),
+            .response(statusCode: statusCode, data: Data())
+        ])
+
+        let result = try await uploader.upload(callPayload())
+        #expect(failure(from: result) == .rejected)
+    }
+
+    @Test(arguments: [500, 502, 503])
+    func mapsServerErrorsToServerError(_ statusCode: Int) async throws {
+        let uploader = makeUploader()
+        recorder.setResponse(statusCode: statusCode, data: Data())
+
+        let result = try await uploader.upload(callPayload())
+        #expect(failure(from: result) == .serverError)
+    }
+
+    @Test
+    func defaultURLSessionIsEphemeralAndRefusesHTTPRedirects() throws {
+        let session = JunchatDiagnosticsUploader.makeDefaultURLSession()
+        defer { session.invalidateAndCancel() }
+
+        #expect(session.configuration.httpCookieStorage == nil)
+        #expect(session.configuration.urlCache == nil)
+        #expect(session.configuration.timeoutIntervalForRequest == 20)
+        #expect(session.configuration.timeoutIntervalForResource == 20)
+
+        let delegate = try #require(session.delegate as? URLSessionTaskDelegate)
+        let redirectTarget = try #require(URL(string: "https://attacker.example/steal-token"))
+        let redirectResponse = try #require(HTTPURLResponse(url: uploadsURL,
+                                                            statusCode: 302,
+                                                            httpVersion: nil,
+                                                            headerFields: ["Location": redirectTarget.absoluteString]))
+        let task = session.dataTask(with: URLRequest(url: uploadsURL))
+        var followedRequest: URLRequest? = URLRequest(url: redirectTarget)
+        delegate.urlSession?(session,
+                             task: task,
+                             willPerformHTTPRedirection: redirectResponse,
+                             newRequest: URLRequest(url: redirectTarget)) { followedRequest = $0 }
+
+        #expect(followedRequest == nil)
+    }
+
     private func makeUploader(maximumResponseSize: Int = 4096,
                               clock: JunchatDiagnosticsTestTime? = nil,
                               accessTokenProvider: @escaping @Sendable () throws -> String = { "matrix-access-token" }) -> JunchatDiagnosticsUploader {

@@ -26,6 +26,8 @@ class RoomSummaryProvider: RoomSummaryProviderProtocol {
     private var updateTask: Task<Void, Never>?
     private var retryWorkItem: DispatchWorkItem?
     private var retryCount = 0
+    private var lastUnavailableRoomIDs = Set<String>()
+    private var hasReceivedStateUpdate = false
     
     private let visibleItemRangePublisher = CurrentValueSubject<Range<Int>, Never>(0..<0)
     
@@ -133,6 +135,7 @@ class RoomSummaryProvider: RoomSummaryProviderProtocol {
                 MXLog.info("\(name): Received state update: \(state)")
                 serialDispatchQueue.async { [weak self] in
                     self?.enqueueUpdate { provider in
+                        provider.hasReceivedStateUpdate = true
                         provider.rawState = RoomSummaryProviderState(roomListState: state)
                         provider.publishVisibleRooms()
                     }
@@ -141,8 +144,14 @@ class RoomSummaryProvider: RoomSummaryProviderProtocol {
             
             stateUpdatesTaskHandle = stateUpdatesSubscriptionResult.stateStream
             
-            rawState = RoomSummaryProviderState(roomListState: stateUpdatesSubscriptionResult.state)
-            publishVisibleRooms()
+            let initialState = RoomSummaryProviderState(roomListState: stateUpdatesSubscriptionResult.state)
+            serialDispatchQueue.async { [weak self] in
+                self?.enqueueUpdate { provider in
+                    guard !provider.hasReceivedStateUpdate else { return }
+                    provider.rawState = initialState
+                    provider.publishVisibleRooms()
+                }
+            }
         } catch {
             MXLog.error("Failed setting up room list entry listener with error: \(error)")
         }
@@ -212,21 +221,26 @@ class RoomSummaryProvider: RoomSummaryProviderProtocol {
     }
 
     private func scheduleRetryIfNeeded() {
-        let needsRetry = rooms.contains { !$0.hasLoadedDetails }
+        let unavailableRoomIDs = Set(rooms.filter { !$0.hasLoadedDetails }.map(\.id))
         serialDispatchQueue.async { [weak self] in
             guard let self else { return }
-            guard needsRetry else {
+            guard !unavailableRoomIDs.isEmpty else {
                 retryWorkItem?.cancel()
                 retryWorkItem = nil
                 retryCount = 0
+                lastUnavailableRoomIDs.removeAll()
                 return
+            }
+            if unavailableRoomIDs != lastUnavailableRoomIDs {
+                lastUnavailableRoomIDs = unavailableRoomIDs
+                retryCount = 0
             }
             guard retryWorkItem == nil, retryCount < 3 else { return }
             retryCount += 1
             let retry = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 retryWorkItem = nil
-                enqueueUpdate { await $0.rebuildRoomSummaries() }
+                enqueueUpdate { await $0.retryUnavailableRoomSummaries() }
             }
             retryWorkItem = retry
             serialDispatchQueue.asyncAfter(deadline: .now() + pow(2, Double(retryCount)), execute: retry)
@@ -530,6 +544,30 @@ class RoomSummaryProvider: RoomSummaryProviderProtocol {
         scheduleRetryIfNeeded()
         
         MXLog.info("\(name): Finished rebuilding room summaries (\(rooms.count) rooms)")
+    }
+
+    private func retryUnavailableRoomSummaries() async {
+        let span = MXLog.createSpan("\(name).retry_unavailable_room_summaries")
+        span.enter()
+        defer {
+            span.exit()
+        }
+
+        let unavailableCount = rooms.count { !$0.hasLoadedDetails }
+        guard unavailableCount > 0 else { return }
+        MXLog.info("\(name): Retrying \(unavailableCount) unavailable room summaries")
+
+        var updatedRooms = [RoomSummary]()
+        updatedRooms.reserveCapacity(rooms.count)
+        for room in rooms {
+            if room.hasLoadedDetails {
+                updatedRooms.append(room)
+            } else {
+                await updatedRooms.append(buildRoomSummary(from: room.room, previous: room))
+            }
+        }
+        rooms = updatedRooms
+        scheduleRetryIfNeeded()
     }
 }
 

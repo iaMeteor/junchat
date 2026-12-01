@@ -23,10 +23,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
         static let toastErrorID = "RoomScreenToastError"
     }
 
-    private enum PrivacyModeAuthorityResolutionError: Error {
-        case timedOut
-    }
-
     private let roomProxy: JoinedRoomProxyProtocol
     private let timelineController: TimelineControllerProtocol
     private let userSession: UserSessionProtocol
@@ -1197,10 +1193,10 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
 
         sendMessageTasks[taskID] = Task { [weak self] in
             if requiresPrivacyModeAuthority {
-                guard await Self.resolvePrivacyModeEnabled(emergencyPrivacyModeEnabled: emergencyPrivacyModeEnabled,
-                                                           privacyModeService: privacyModeService,
-                                                           roomID: roomID,
-                                                           authorityTimeout: authorityTimeout) != nil else {
+                guard await PrivacyModeSendAuthorityGate.resolve(emergencyPrivacyModeEnabled: emergencyPrivacyModeEnabled,
+                                                                 privacyModeService: privacyModeService,
+                                                                 roomID: roomID,
+                                                                 authorityTimeout: authorityTimeout) != nil else {
                     self?.sendMessageTasks[taskID] = nil
                     return
                 }
@@ -1265,56 +1261,6 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             }
         case .recordVoiceMessage, .previewVoiceMessage:
             fatalError("invalid composer mode.")
-        }
-    }
-
-    private static func resolvePrivacyModeEnabled(emergencyPrivacyModeEnabled: Bool,
-                                                  privacyModeService: PrivacyModeServiceProtocol,
-                                                  roomID: String,
-                                                  authorityTimeout: Duration) async -> Bool? {
-        if let cachedValue = await privacyModeService.cachedValue(roomID: roomID) {
-            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || cachedValue
-        }
-
-        guard !Task.isCancelled else {
-            return nil
-        }
-
-        do {
-            // Exiting the group waits for the cancelled load, preventing migration writes after send begins.
-            let enabled = try await withThrowingTaskGroup(of: Bool.self) { group in
-                group.addTask {
-                    let result = await privacyModeService.load(roomID: roomID)
-                    try Task.checkCancellation()
-
-                    switch result {
-                    case .success(let enabled):
-                        return enabled
-                    case .failure:
-                        return await privacyModeService.cachedValue(roomID: roomID) ?? false
-                    }
-                }
-
-                group.addTask {
-                    try await Task.sleep(for: authorityTimeout)
-                    try Task.checkCancellation()
-                    await privacyModeService.cancelLoadAndWait(roomID: roomID)
-                    throw PrivacyModeAuthorityResolutionError.timedOut
-                }
-
-                defer { group.cancelAll() }
-                return try await group.next() ?? false
-            }
-
-            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || enabled
-        } catch PrivacyModeAuthorityResolutionError.timedOut {
-            guard !Task.isCancelled else {
-                return nil
-            }
-            let cachedValue = await privacyModeService.cachedValue(roomID: roomID) ?? false
-            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || cachedValue
-        } catch {
-            return nil
         }
     }
 
@@ -1401,6 +1347,10 @@ class TimelineViewModel: TimelineViewModelType, TimelineViewModelProtocol {
             state.timelineState.isSwitchingTimelines = true
         }
 
+        let latestTimelineEventID = timelineItems.last { $0.id.eventID != nil }?.id
+        let latestVisibleEventID = visibleTimelineItems.last { $0.id.eventID != nil }?.id
+        state.timelineState.latestVisibleEventID = latestVisibleEventID
+        state.timelineState.latestFilteredTailItemID = latestTimelineEventID != latestVisibleEventID ? latestTimelineEventID : nil
         state.timelineState.itemsDictionary = timelineItemsDictionary
     }
 

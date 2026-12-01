@@ -15,7 +15,9 @@ enum JunchatDiagnosticsUploadError: Error, Equatable {
     case invalidResponse
     case network
     case rateLimited
+    case rejected
     case responseTooLarge
+    case serverError
     case sessionUnavailable
     case unauthorized
 }
@@ -168,14 +170,30 @@ struct JunchatDiagnosticsUploader: JunchatDiagnosticsUploading {
     private let retryAfterGate = RetryAfterGate()
     private let callSessionCache = CallSessionCache()
 
+    private static let defaultURLSession = makeDefaultURLSession()
+
+    static func makeDefaultURLSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 20
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        if let protocolClasses {
+            configuration.protocolClasses = protocolClasses
+        }
+        return URLSession(configuration: configuration,
+                          delegate: JunchatDiagnosticsRedirectPolicy(),
+                          delegateQueue: nil)
+    }
+
     init(uploadsURL: URL,
          accessTokenProvider: @escaping @Sendable () throws -> String,
-         urlSession: URLSession = .shared,
+         urlSession: URLSession? = nil,
          maximumResponseSize: Int = 4096,
          now: @escaping @Sendable () -> Date = { Date() }) {
         endpoints = JunchatDiagnosticsEndpoints(uploadsURL: uploadsURL)
         self.accessTokenProvider = accessTokenProvider
-        self.urlSession = urlSession
+        self.urlSession = urlSession ?? Self.defaultURLSession
         self.maximumResponseSize = max(0, maximumResponseSize)
         self.now = now
     }
@@ -427,12 +445,16 @@ struct JunchatDiagnosticsUploader: JunchatDiagnosticsUploading {
 
     private func error(for statusCode: Int) -> JunchatDiagnosticsUploadError {
         switch statusCode {
+        case 400, 409, 413:
+            .rejected
         case 401, 403:
             .unauthorized
         case 404:
             .endpointNotFound
         case 429:
             .rateLimited
+        case 500...599:
+            .serverError
         default:
             .invalidResponse
         }
@@ -453,5 +475,15 @@ struct JunchatDiagnosticsUploader: JunchatDiagnosticsUploading {
             token.utf8.count <= 16 * 1024 &&
             token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil &&
             token.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+}
+
+private final class JunchatDiagnosticsRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

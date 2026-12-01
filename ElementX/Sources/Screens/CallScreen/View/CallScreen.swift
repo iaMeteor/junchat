@@ -174,7 +174,7 @@ enum CallWebViewMicrophoneRecoveryPolicy {
     }
 }
 
-private struct CallView: UIViewRepresentable {
+struct CallView: UIViewRepresentable {
     /// The top-level view this representable displays. It wraps the web view when picture in picture isn't running.
     typealias WebViewWrapper = UIView
 
@@ -211,6 +211,7 @@ private struct CallView: UIViewRepresentable {
 
         private weak var viewModelContext: CallScreenViewModel.Context?
         private let certificateValidator: CertificateValidatorHookProtocol
+        private let urlLoader: @MainActor (WKWebView, URL) -> Void
 
         private var webView: WKWebView!
         private var pictureInPictureController: AVPictureInPictureController?
@@ -230,474 +231,21 @@ private struct CallView: UIViewRepresentable {
         /// The view to be shown in the app. This will contain the web view when picture in picture isn't running.
         let webViewWrapper = WebViewWrapper(frame: .zero)
 
-        private var url: URL!
+        private var url: URL?
 
-        // The embedded Element Call bootstrap is kept as one auditable JavaScript template.
-        // swiftformat:disable indent
-        // swiftlint:disable:next function_body_length
-        fileprivate static func junchatLiveKitBootstrapScript(language: String = Bundle.junchatElementCallLanguage) -> String {
-            """
-        (() => {
-            const junchatLanguage = "\(language)";
-            const junchatCallIntent = new URL(window.location.href).searchParams.get("junchat_call_intent");
-            const junchatTranslations = {
-                "zh-Hans": {
-                    common: {
-                        back: "返回",
-                        next: "下一步",
-                        preferences: "偏好",
-                        reaction: "回应",
-                        reactions: "回应",
-                        reconnecting: "正在重新连接……"
-                    },
-                    handset: {
-                        overlay_back_button: "返回扬声器模式",
-                        overlay_description: "仅在使用 App 时生效",
-                        overlay_title: "听筒模式"
-                    },
-                    settings: {
-                        audio_tab: {
-                            effect_volume_description: "调整回应和举手效果的播放音量。",
-                            effect_volume_label: "音效音量"
-                        },
-                        background_blur_header: "背景",
-                        background_blur_label: "模糊视频背景",
-                        blur_not_supported_by_browser: "（此设备不支持背景模糊。）",
-                        devices: {
-                            camera: "摄像头",
-                            camera_numbered: "摄像头 {{n}}",
-                            change_device_button: "切换音频设备",
-                            default: "默认",
-                            default_named: "默认 <2>({{name}})</2>",
-                            handset: "听筒",
-                            loudspeaker: "扬声器",
-                            microphone: "麦克风",
-                            microphone_numbered: "麦克风 {{n}}",
-                            speaker: "扬声器",
-                            speaker_numbered: "扬声器 {{n}}"
-                        },
-                        preferences_tab: {
-                            developer_mode_label: "开发者模式",
-                            developer_mode_label_description: "启用开发者模式并显示开发者设置标签。",
-                            introduction: "你可以在这里配置更多选项，改善通话体验。",
-                            reactions_play_sound_description: "通话中有人发送回应时播放音效。",
-                            reactions_play_sound_label: "播放回应音效",
-                            reactions_show_description: "通话中有人发送回应时显示动画。",
-                            reactions_show_label: "显示回应",
-                            show_hand_raised_timer_description: "参与者举手时显示计时器。",
-                            show_hand_raised_timer_label: "显示举手时长"
-                        }
-                    },
-                    video_tile: {
-                        always_show: "始终显示",
-                        call_ended: "通话已结束",
-                        calling: "正在呼叫……",
-                        camera_starting: "视频加载中……",
-                        collapse: "收起",
-                        expand: "展开",
-                        muted_for_me: "已为我静音",
-                        screen_share_volume: "屏幕共享音量",
-                        waiting_for_media: "正在等待媒体……"
-                    }
-                },
-                "zh-Hant": {
-                    common: {
-                        analytics: "分析",
-                        back: "返回",
-                        next: "下一步",
-                        options: "選項",
-                        preferences: "偏好",
-                        reaction: "回應",
-                        reactions: "回應",
-                        reconnecting: "正在重新連線…"
-                    },
-                    handset: {
-                        overlay_back_button: "返回揚聲器模式",
-                        overlay_description: "僅在使用 App 時生效",
-                        overlay_title: "聽筒模式"
-                    },
-                    settings: {
-                        audio_tab: {
-                            effect_volume_description: "調整回應和舉手效果的播放音量。",
-                            effect_volume_label: "音效音量"
-                        },
-                        background_blur_header: "背景",
-                        background_blur_label: "模糊視訊背景",
-                        blur_not_supported_by_browser: "（此裝置不支援背景模糊。）",
-                        devices: {
-                            camera: "相機",
-                            camera_numbered: "相機 {{n}}",
-                            change_device_button: "切換語音裝置",
-                            default: "預設",
-                            default_named: "預設 <2>({{name}})</2>",
-                            handset: "聽筒",
-                            loudspeaker: "揚聲器",
-                            microphone: "麥克風",
-                            microphone_numbered: "麥克風 {{n}}",
-                            speaker: "揚聲器",
-                            speaker_numbered: "揚聲器 {{n}}"
-                        },
-                        preferences_tab: {
-                            developer_mode_label: "開發者模式",
-                            developer_mode_label_description: "啟用開發者模式並顯示開發者設定分頁。",
-                            introduction: "你可以在這裡設定更多選項，改善通話體驗。",
-                            reactions_play_sound_description: "通話中有人傳送回應時播放音效。",
-                            reactions_play_sound_label: "播放回應音效",
-                            reactions_show_description: "通話中有人傳送回應時顯示動畫。",
-                            reactions_show_label: "顯示回應",
-                            show_hand_raised_timer_description: "參與者舉手時顯示計時器。",
-                            show_hand_raised_timer_label: "顯示舉手時長"
-                        }
-                    },
-                    video_tile: {
-                        always_show: "一律顯示",
-                        call_ended: "通話已結束",
-                        calling: "正在呼叫…",
-                        camera_starting: "視訊載入中…",
-                        collapse: "收起",
-                        expand: "展開",
-                        mute_for_me: "為我靜音",
-                        muted_for_me: "已為我靜音",
-                        screen_share_volume: "螢幕分享音量",
-                        volume: "音量",
-                        waiting_for_media: "正在等待媒體…"
-                    }
-                }
-            };
-            const junchatTextReplacements = {
-                "zh-Hans": {
-                    "Calling...": "正在呼叫...",
-                    "Calling…": "正在呼叫…",
-                    "Handset Mode": "听筒模式",
-                    "Only works while using app": "仅在使用 App 时生效",
-                    "Back to Speaker Mode": "返回扬声器模式",
-                    "Audio": "音频",
-                    "Video": "视频",
-                    "Feedback": "反馈",
-                    "Change audio device": "切换音频设备",
-                    "Speaker": "扬声器",
-                    "Loudspeaker": "扬声器",
-                    "Handset": "听筒",
-                    "Microphone": "麦克风",
-                    "Camera": "摄像头",
-                    "Sound effect volume": "音效音量",
-                    "Adjust the volume at which reactions and hand raised effects play.": "调整回应和举手效果的播放音量。",
-                    "Preferences": "偏好"
-                },
-                "zh-Hant": {
-                    "Calling...": "正在呼叫...",
-                    "Calling…": "正在呼叫…",
-                    "Handset Mode": "聽筒模式",
-                    "Only works while using app": "僅在使用 App 時生效",
-                    "Back to Speaker Mode": "返回揚聲器模式",
-                    "Audio": "語音",
-                    "Video": "視訊",
-                    "Feedback": "回饋",
-                    "Change audio device": "切換語音裝置",
-                    "Speaker": "揚聲器",
-                    "Loudspeaker": "揚聲器",
-                    "Handset": "聽筒",
-                    "Microphone": "麥克風",
-                    "Camera": "相機",
-                    "Sound effect volume": "音效音量",
-                    "Adjust the volume at which reactions and hand raised effects play.": "調整回應和舉手效果的播放音量。",
-                    "Preferences": "偏好"
-                }
-            };
-
-            const deepMerge = (target, source) => {
-                Object.entries(source).forEach(([key, value]) => {
-                    if (value && typeof value === "object" && !Array.isArray(value)) {
-                        target[key] = deepMerge(target[key] && typeof target[key] === "object" ? target[key] : {}, value);
-                    } else {
-                        target[key] = value;
-                    }
-                });
-                return target;
-            };
-
-            const installJunchatSdpDiagnostics = () => {
-                if (window.__junchatSdpDiagnosticsPatched) {
-                    return;
-                }
-                if (typeof RTCPeerConnection === "undefined") {
-                    window.setTimeout(installJunchatSdpDiagnostics, 250);
-                    return;
-                }
-
-                window.__junchatSdpDiagnosticsPatched = true;
-                const summarizeSdp = (description) => {
-                    const sdp = typeof description === "string" ? description : description && description.sdp;
-                    if (!sdp) {
-                        return "no-sdp";
-                    }
-
-                    const lines = sdp.split(/\\r?\\n/);
-                    const media = [];
-                    const payloadMap = new Map();
-                    let currentMid = "unknown";
-                    for (const line of lines) {
-                        if (line.startsWith("a=mid:")) {
-                            currentMid = line.slice(6);
-                        } else if (line.startsWith("m=")) {
-                            media.push(line);
-                        } else if (line.startsWith("a=rtpmap:") || line.startsWith("a=fmtp:")) {
-                            const payload = line.slice(line.indexOf(":") + 1).split(/[ \\t]/)[0];
-                            if (!payloadMap.has(payload)) {
-                                payloadMap.set(payload, []);
-                            }
-                            payloadMap.get(payload).push(currentMid + " " + line);
-                        }
-                    }
-
-                    const duplicatePayloads = Array.from(payloadMap.entries())
-                        .filter(([, values]) => values.length > 1)
-                        .map(([payload, values]) => payload + " => " + values.join(" || "));
-
-                    return JSON.stringify({
-                        type: description && description.type,
-                        media,
-                        duplicatePayloads
-                    });
-                };
-
-                const originalSetRemoteDescription = RTCPeerConnection.prototype.setRemoteDescription;
-                if (typeof originalSetRemoteDescription === "function") {
-                    RTCPeerConnection.prototype.setRemoteDescription = function(description) {
-                        console.log("[JunchatSDP] setRemoteDescription " + summarizeSdp(description));
-                        return originalSetRemoteDescription.call(this, description).catch((error) => {
-                            console.error("[JunchatSDP] setRemoteDescription failed " + summarizeSdp(description), error);
-                            throw error;
-                        });
-                    };
-                }
-            };
-
-            const installJunchatAudioOnlyCapture = () => {
-                if (junchatCallIntent !== "audio" || window.__junchatAudioOnlyCapturePatched) {
-                    return;
-                }
-
-                if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
-                    window.setTimeout(installJunchatAudioOnlyCapture, 50);
-                    return;
-                }
-
-                window.__junchatAudioOnlyCapturePatched = true;
-                const originalGetUserMedia = navigator.mediaDevices.getUserMedia;
-                let initialVideoRequestPending = true;
-                navigator.mediaDevices.getUserMedia = function(requestedConstraints) {
-                    const constraints = { ...(requestedConstraints || {}) };
-                    if (initialVideoRequestPending) {
-                        initialVideoRequestPending = false;
-                        if (constraints.video) {
-                            constraints.video = false;
-                        }
-                    }
-                    return originalGetUserMedia.call(this, constraints);
-                };
-            };
-
-            const mergeJunchatConfig = (config) => {
-                const sanitizedConfig = { ...(config || {}) };
-                delete sanitizedConfig.livekit;
-                return sanitizedConfig;
-            };
-
-            const replaceJunchatVisibleText = () => {
-                const root = document.body || document.documentElement;
-                if (!root || !window.NodeFilter) {
-                    return;
-                }
-
-                const replacements = junchatTextReplacements[junchatLanguage] || junchatTextReplacements["zh-Hans"];
-                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-                const nodes = [];
-                while (walker.nextNode()) {
-                    nodes.push(walker.currentNode);
-                }
-
-                nodes.forEach((node) => {
-                    const value = node.nodeValue;
-                    if (!value) {
-                        return;
-                    }
-
-                    const trimmed = value.trim();
-                    const replacement = replacements[trimmed] || replacements[trimmed.replace(/\\s+/g, " ")];
-                    if (!replacement || replacement === trimmed) {
-                        return;
-                    }
-
-                    node.nodeValue = value.replace(trimmed, replacement);
-                });
-
-                document.querySelectorAll("[aria-label], [title]").forEach((element) => {
-                    ["aria-label", "title"].forEach((attribute) => {
-                        const value = element.getAttribute(attribute);
-                        if (!value) {
-                            return;
-                        }
-                        const replacement = replacements[value.trim()] || replacements[value.trim().replace(/\\s+/g, " ")];
-                        if (replacement && replacement !== value) {
-                            element.setAttribute(attribute, replacement);
-                        }
-                    });
-                });
-            };
-
-            const startJunchatTextObserver = () => {
-                replaceJunchatVisibleText();
-                const root = document.body || document.documentElement;
-                if (!root || typeof MutationObserver === "undefined") {
-                    return;
-                }
-
-                new MutationObserver(replaceJunchatVisibleText).observe(root, {
-                    childList: true,
-                    subtree: true,
-                    characterData: true
-                });
-                window.setInterval(replaceJunchatVisibleText, 1000);
-            };
-
-            const installJunchatCallConnectedToneBridge = () => {
-                if (window.__junchatCallConnectedTonePatched) {
-                    return;
-                }
-                if (typeof RTCPeerConnection === "undefined") {
-                    window.setTimeout(installJunchatCallConnectedToneBridge, 250);
-                    return;
-                }
-
-                window.__junchatCallConnectedTonePatched = true;
-                let hasReportedConnected = false;
-                const reportCallConnected = () => {
-                    if (hasReportedConnected) {
-                        return;
-                    }
-
-                    hasReportedConnected = true;
-                    try {
-                        window.webkit.messageHandlers.widgetAction.postMessage(JSON.stringify({
-                            api: "junchat",
-                            action: "call_connected",
-                            version: 1
-                        }));
-                    } catch (error) {
-                        console.warn("Failed to report Junchat call connected event", error);
-                    }
-                };
-
-                const originalAddEventListener = RTCPeerConnection.prototype.addEventListener;
-                if (typeof originalAddEventListener === "function") {
-                    RTCPeerConnection.prototype.addEventListener = function(type, listener, options) {
-                        if (type !== "track" || typeof listener !== "function") {
-                            return originalAddEventListener.call(this, type, listener, options);
-                        }
-
-                        const wrappedListener = function(event) {
-                            reportCallConnected();
-                            return listener.apply(this, arguments);
-                        };
-                        return originalAddEventListener.call(this, type, wrappedListener, options);
-                    };
-                }
-
-                const onTrackDescriptor = Object.getOwnPropertyDescriptor(RTCPeerConnection.prototype, "ontrack");
-                if (onTrackDescriptor && onTrackDescriptor.configurable) {
-                    Object.defineProperty(RTCPeerConnection.prototype, "ontrack", {
-                        configurable: true,
-                        enumerable: onTrackDescriptor.enumerable,
-                        get: function() {
-                            return onTrackDescriptor.get ? onTrackDescriptor.get.call(this) : this.__junchatOnTrack;
-                        },
-                        set: function(listener) {
-                            const wrappedListener = typeof listener === "function" ? function(event) {
-                                reportCallConnected();
-                                return listener.apply(this, arguments);
-                            } : listener;
-
-                            if (onTrackDescriptor.set) {
-                                onTrackDescriptor.set.call(this, wrappedListener);
-                            } else {
-                                this.__junchatOnTrack = wrappedListener;
-                            }
-                        }
-                    });
-                }
-            };
-
-            try {
-                localStorage.removeItem("matrix-setting-custom-livekit-url");
-                localStorage.setItem("i18nextLng", junchatLanguage);
-            } catch (error) {
-                console.warn("Failed to clear Junchat LiveKit transport override", error);
-            }
-
-            try {
-                Object.defineProperty(window.navigator, "language", { get: () => junchatLanguage, configurable: true });
-                Object.defineProperty(window.navigator, "languages", { get: () => [junchatLanguage], configurable: true });
-                Object.defineProperty(Navigator.prototype, "language", { get: () => junchatLanguage, configurable: true });
-                Object.defineProperty(Navigator.prototype, "languages", { get: () => [junchatLanguage], configurable: true });
-                document.documentElement.lang = junchatLanguage;
-            } catch (error) {
-                console.warn("Failed to set Junchat Element Call language", error);
-            }
-
-            if (document.readyState === "loading") {
-                document.addEventListener("DOMContentLoaded", startJunchatTextObserver, { once: true });
-            } else {
-                startJunchatTextObserver();
-            }
-            installJunchatAudioOnlyCapture();
-            installJunchatSdpDiagnostics();
-            installJunchatCallConnectedToneBridge();
-
-            if (!window.__junchatConfigPatched && typeof window.fetch === "function") {
-                window.__junchatConfigPatched = true;
-                const originalFetch = window.fetch.bind(window);
-                window.fetch = async (input, init) => {
-                    const response = await originalFetch(input, init);
-
-                    try {
-                        const requestURL = typeof input === "string" ? input : input && input.url;
-                        const resolvedURL = new URL(requestURL || response.url || "", window.location.href);
-                        const isConfigRequest = resolvedURL.pathname.endsWith("/config.json") || requestURL === "config.json";
-                        const translationLocale = resolvedURL.pathname.includes("/zh-Hant-app-") ? "zh-Hant" :
-                            resolvedURL.pathname.includes("/zh-Hans-app-") ? "zh-Hans" :
-                            resolvedURL.pathname.includes("/en-app-") ? junchatLanguage : null;
-
-                        if (!isConfigRequest && !translationLocale) {
-                            return response;
-                        }
-
-                        const config = await response.clone().json();
-                        const headers = new Headers(response.headers);
-                        headers.set("content-type", "application/json");
-
-                        const body = isConfigRequest ? mergeJunchatConfig(config) : deepMerge(config, junchatTranslations[translationLocale]);
-
-                        return new Response(JSON.stringify(body), {
-                            status: response.status,
-                            statusText: response.statusText,
-                            headers
-                        });
-                    } catch (error) {
-                        console.warn("Failed to prepare Junchat Element Call config", error);
-                        return response;
-                    }
-                };
-            }
-        })();
-        """
-        }
-
-        // swiftformat:enable indent
-
-        init(viewModelContext: CallScreenViewModel.Context) {
+        init(viewModelContext: CallScreenViewModel.Context,
+             urlLoader: @escaping @MainActor (WKWebView, URL) -> Void = { webView, url in
+                 // The only file URL we allow is the one coming from our own local ElementCall bundle, so it's okay to allow read permission only to our local EC bundle
+                 if url.isFileURL {
+                     webView.loadFileURL(url, allowingReadAccessTo: EmbeddedElementCall.bundle.bundleURL)
+                 } else {
+                     let request = URLRequest(url: url)
+                     webView.load(request)
+                 }
+             }) {
             self.viewModelContext = viewModelContext
             certificateValidator = viewModelContext.viewState.certificateValidator
+            self.urlLoader = urlLoader
             pictureInPictureViewController = AVPictureInPictureVideoCallViewController()
             pictureInPictureViewController.preferredContentSize = CGSize(width: 1920, height: 1080)
 
@@ -830,14 +378,9 @@ private struct CallView: UIViewRepresentable {
         }
 
         func load(_ url: URL) {
+            guard self.url != url else { return }
             self.url = url
-            // The only file URL we allow is the one coming from our own local ElementCall bundle, so it's okay to allow read permission only to our local EC bundle
-            if url.isFileURL {
-                webView.loadFileURL(url, allowingReadAccessTo: EmbeddedElementCall.bundle.bundleURL)
-            } else {
-                let request = URLRequest(url: url)
-                webView.load(request)
-            }
+            urlLoader(webView, url)
         }
 
         func evaluateJavaScript(_ script: String) async throws -> Any? {
@@ -945,7 +488,7 @@ private struct CallView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            if let navigationURL = navigationAction.request.url {
+            if let navigationURL = navigationAction.request.url, let url {
                 // Do not allow navigation to a different URL scheme.
                 if navigationURL.scheme != url.scheme {
                     return .cancel
@@ -1294,6 +837,488 @@ private struct CallView: UIViewRepresentable {
 }
 
 private extension CallView.Coordinator {
+    // The embedded Element Call bootstrap is kept as one auditable JavaScript template.
+    // swiftformat:disable indent
+    // swiftlint:disable:next function_body_length
+    static func junchatLiveKitBootstrapScript(language: String = Bundle.junchatElementCallLanguage) -> String {
+        """
+        (() => {
+            const junchatLanguage = "\(language)";
+            const junchatCallIntent = new URL(window.location.href).searchParams.get("junchat_call_intent");
+            const junchatTranslations = {
+                "zh-Hans": {
+                    common: {
+                        back: "返回",
+                        next: "下一步",
+                        preferences: "偏好",
+                        reaction: "回应",
+                        reactions: "回应",
+                        reconnecting: "正在重新连接……"
+                    },
+                    handset: {
+                        overlay_back_button: "返回扬声器模式",
+                        overlay_description: "仅在使用 App 时生效",
+                        overlay_title: "听筒模式"
+                    },
+                    settings: {
+                        audio_tab: {
+                            effect_volume_description: "调整回应和举手效果的播放音量。",
+                            effect_volume_label: "音效音量"
+                        },
+                        background_blur_header: "背景",
+                        background_blur_label: "模糊视频背景",
+                        blur_not_supported_by_browser: "（此设备不支持背景模糊。）",
+                        devices: {
+                            camera: "摄像头",
+                            camera_numbered: "摄像头 {{n}}",
+                            change_device_button: "切换音频设备",
+                            default: "默认",
+                            default_named: "默认 <2>({{name}})</2>",
+                            handset: "听筒",
+                            loudspeaker: "扬声器",
+                            microphone: "麦克风",
+                            microphone_numbered: "麦克风 {{n}}",
+                            speaker: "扬声器",
+                            speaker_numbered: "扬声器 {{n}}"
+                        },
+                        preferences_tab: {
+                            developer_mode_label: "开发者模式",
+                            developer_mode_label_description: "启用开发者模式并显示开发者设置标签。",
+                            introduction: "你可以在这里配置更多选项，改善通话体验。",
+                            reactions_play_sound_description: "通话中有人发送回应时播放音效。",
+                            reactions_play_sound_label: "播放回应音效",
+                            reactions_show_description: "通话中有人发送回应时显示动画。",
+                            reactions_show_label: "显示回应",
+                            show_hand_raised_timer_description: "参与者举手时显示计时器。",
+                            show_hand_raised_timer_label: "显示举手时长"
+                        }
+                    },
+                    video_tile: {
+                        always_show: "始终显示",
+                        call_ended: "通话已结束",
+                        calling: "正在呼叫……",
+                        camera_starting: "视频加载中……",
+                        collapse: "收起",
+                        expand: "展开",
+                        muted_for_me: "已为我静音",
+                        screen_share_volume: "屏幕共享音量",
+                        waiting_for_media: "正在等待媒体……"
+                    }
+                },
+                "zh-Hant": {
+                    common: {
+                        analytics: "分析",
+                        back: "返回",
+                        next: "下一步",
+                        options: "選項",
+                        preferences: "偏好",
+                        reaction: "回應",
+                        reactions: "回應",
+                        reconnecting: "正在重新連線…"
+                    },
+                    handset: {
+                        overlay_back_button: "返回揚聲器模式",
+                        overlay_description: "僅在使用 App 時生效",
+                        overlay_title: "聽筒模式"
+                    },
+                    settings: {
+                        audio_tab: {
+                            effect_volume_description: "調整回應和舉手效果的播放音量。",
+                            effect_volume_label: "音效音量"
+                        },
+                        background_blur_header: "背景",
+                        background_blur_label: "模糊視訊背景",
+                        blur_not_supported_by_browser: "（此裝置不支援背景模糊。）",
+                        devices: {
+                            camera: "相機",
+                            camera_numbered: "相機 {{n}}",
+                            change_device_button: "切換語音裝置",
+                            default: "預設",
+                            default_named: "預設 <2>({{name}})</2>",
+                            handset: "聽筒",
+                            loudspeaker: "揚聲器",
+                            microphone: "麥克風",
+                            microphone_numbered: "麥克風 {{n}}",
+                            speaker: "揚聲器",
+                            speaker_numbered: "揚聲器 {{n}}"
+                        },
+                        preferences_tab: {
+                            developer_mode_label: "開發者模式",
+                            developer_mode_label_description: "啟用開發者模式並顯示開發者設定分頁。",
+                            introduction: "你可以在這裡設定更多選項，改善通話體驗。",
+                            reactions_play_sound_description: "通話中有人傳送回應時播放音效。",
+                            reactions_play_sound_label: "播放回應音效",
+                            reactions_show_description: "通話中有人傳送回應時顯示動畫。",
+                            reactions_show_label: "顯示回應",
+                            show_hand_raised_timer_description: "參與者舉手時顯示計時器。",
+                            show_hand_raised_timer_label: "顯示舉手時長"
+                        }
+                    },
+                    video_tile: {
+                        always_show: "一律顯示",
+                        call_ended: "通話已結束",
+                        calling: "正在呼叫…",
+                        camera_starting: "視訊載入中…",
+                        collapse: "收起",
+                        expand: "展開",
+                        mute_for_me: "為我靜音",
+                        muted_for_me: "已為我靜音",
+                        screen_share_volume: "螢幕分享音量",
+                        volume: "音量",
+                        waiting_for_media: "正在等待媒體…"
+                    }
+                }
+            };
+            const junchatTextReplacements = {
+                "zh-Hans": {
+                    "Calling...": "正在呼叫...",
+                    "Calling…": "正在呼叫…",
+                    "Handset Mode": "听筒模式",
+                    "Only works while using app": "仅在使用 App 时生效",
+                    "Back to Speaker Mode": "返回扬声器模式",
+                    "Audio": "音频",
+                    "Video": "视频",
+                    "Feedback": "反馈",
+                    "Change audio device": "切换音频设备",
+                    "Speaker": "扬声器",
+                    "Loudspeaker": "扬声器",
+                    "Handset": "听筒",
+                    "Microphone": "麦克风",
+                    "Camera": "摄像头",
+                    "Sound effect volume": "音效音量",
+                    "Adjust the volume at which reactions and hand raised effects play.": "调整回应和举手效果的播放音量。",
+                    "Preferences": "偏好"
+                },
+                "zh-Hant": {
+                    "Calling...": "正在呼叫...",
+                    "Calling…": "正在呼叫…",
+                    "Handset Mode": "聽筒模式",
+                    "Only works while using app": "僅在使用 App 時生效",
+                    "Back to Speaker Mode": "返回揚聲器模式",
+                    "Audio": "語音",
+                    "Video": "視訊",
+                    "Feedback": "回饋",
+                    "Change audio device": "切換語音裝置",
+                    "Speaker": "揚聲器",
+                    "Loudspeaker": "揚聲器",
+                    "Handset": "聽筒",
+                    "Microphone": "麥克風",
+                    "Camera": "相機",
+                    "Sound effect volume": "音效音量",
+                    "Adjust the volume at which reactions and hand raised effects play.": "調整回應和舉手效果的播放音量。",
+                    "Preferences": "偏好"
+                }
+            };
+
+            const deepMerge = (target, source) => {
+                Object.entries(source).forEach(([key, value]) => {
+                    if (value && typeof value === "object" && !Array.isArray(value)) {
+                        target[key] = deepMerge(target[key] && typeof target[key] === "object" ? target[key] : {}, value);
+                    } else {
+                        target[key] = value;
+                    }
+                });
+                return target;
+            };
+
+            const installJunchatSdpDiagnostics = () => {
+                if (window.__junchatSdpDiagnosticsPatched) {
+                    return;
+                }
+                if (typeof RTCPeerConnection === "undefined") {
+                    window.setTimeout(installJunchatSdpDiagnostics, 250);
+                    return;
+                }
+
+                window.__junchatSdpDiagnosticsPatched = true;
+                const summarizeSdp = (description) => {
+                    const sdp = typeof description === "string" ? description : description && description.sdp;
+                    if (!sdp) {
+                        return "no-sdp";
+                    }
+
+                    const lines = sdp.split(/\\r?\\n/);
+                    const media = [];
+                    const payloadMap = new Map();
+                    let currentMid = "unknown";
+                    for (const line of lines) {
+                        if (line.startsWith("a=mid:")) {
+                            currentMid = line.slice(6);
+                        } else if (line.startsWith("m=")) {
+                            media.push(line);
+                        } else if (line.startsWith("a=rtpmap:") || line.startsWith("a=fmtp:")) {
+                            const payload = line.slice(line.indexOf(":") + 1).split(/[ \\t]/)[0];
+                            if (!payloadMap.has(payload)) {
+                                payloadMap.set(payload, []);
+                            }
+                            payloadMap.get(payload).push(currentMid + " " + line);
+                        }
+                    }
+
+                    const duplicatePayloads = Array.from(payloadMap.entries())
+                        .filter(([, values]) => values.length > 1)
+                        .map(([payload, values]) => payload + " => " + values.join(" || "));
+
+                    return JSON.stringify({
+                        type: description && description.type,
+                        media,
+                        duplicatePayloads
+                    });
+                };
+
+                const originalSetRemoteDescription = RTCPeerConnection.prototype.setRemoteDescription;
+                if (typeof originalSetRemoteDescription === "function") {
+                    RTCPeerConnection.prototype.setRemoteDescription = function(description) {
+                        console.log("[JunchatSDP] setRemoteDescription " + summarizeSdp(description));
+                        return originalSetRemoteDescription.call(this, description).catch((error) => {
+                            console.error("[JunchatSDP] setRemoteDescription failed " + summarizeSdp(description), error);
+                            throw error;
+                        });
+                    };
+                }
+            };
+
+            const installJunchatAudioOnlyCapture = () => {
+                if (junchatCallIntent !== "audio" || window.__junchatAudioOnlyCapturePatched) {
+                    return;
+                }
+
+                if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+                    window.setTimeout(installJunchatAudioOnlyCapture, 50);
+                    return;
+                }
+
+                window.__junchatAudioOnlyCapturePatched = true;
+                const originalGetUserMedia = navigator.mediaDevices.getUserMedia;
+                let initialVideoRequestPending = true;
+                navigator.mediaDevices.getUserMedia = function(requestedConstraints) {
+                    const constraints = { ...(requestedConstraints || {}) };
+                    if (initialVideoRequestPending && constraints.audio) {
+                        initialVideoRequestPending = false;
+                        if (constraints.video) {
+                            constraints.video = false;
+                        }
+                    }
+                    return originalGetUserMedia.call(this, constraints);
+                };
+            };
+
+            const mergeJunchatConfig = (config) => {
+                const sanitizedConfig = { ...(config || {}) };
+                delete sanitizedConfig.livekit;
+                return sanitizedConfig;
+            };
+
+            const replaceJunchatVisibleText = () => {
+                const root = document.body || document.documentElement;
+                if (!root || !window.NodeFilter) {
+                    return;
+                }
+
+                const replacements = junchatTextReplacements[junchatLanguage] || junchatTextReplacements["zh-Hans"];
+                const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+                const nodes = [];
+                while (walker.nextNode()) {
+                    nodes.push(walker.currentNode);
+                }
+
+                nodes.forEach((node) => {
+                    const value = node.nodeValue;
+                    if (!value) {
+                        return;
+                    }
+
+                    const trimmed = value.trim();
+                    const replacement = replacements[trimmed] || replacements[trimmed.replace(/\\s+/g, " ")];
+                    if (!replacement || replacement === trimmed) {
+                        return;
+                    }
+
+                    node.nodeValue = value.replace(trimmed, replacement);
+                });
+
+                document.querySelectorAll("[aria-label], [title]").forEach((element) => {
+                    ["aria-label", "title"].forEach((attribute) => {
+                        const value = element.getAttribute(attribute);
+                        if (!value) {
+                            return;
+                        }
+                        const replacement = replacements[value.trim()] || replacements[value.trim().replace(/\\s+/g, " ")];
+                        if (replacement && replacement !== value) {
+                            element.setAttribute(attribute, replacement);
+                        }
+                    });
+                });
+            };
+
+            const startJunchatTextObserver = () => {
+                replaceJunchatVisibleText();
+                const root = document.body || document.documentElement;
+                if (!root || typeof MutationObserver === "undefined") {
+                    return;
+                }
+
+                new MutationObserver(replaceJunchatVisibleText).observe(root, {
+                    childList: true,
+                    subtree: true,
+                    characterData: true
+                });
+                window.setInterval(replaceJunchatVisibleText, 1000);
+            };
+
+            const installJunchatCallConnectedToneBridge = () => {
+                if (window.__junchatCallConnectedTonePatched) {
+                    return;
+                }
+                if (typeof RTCPeerConnection === "undefined") {
+                    window.setTimeout(installJunchatCallConnectedToneBridge, 250);
+                    return;
+                }
+
+                window.__junchatCallConnectedTonePatched = true;
+                let hasReportedConnected = false;
+                const reportCallConnected = () => {
+                    if (hasReportedConnected) {
+                        return;
+                    }
+
+                    hasReportedConnected = true;
+                    try {
+                        window.webkit.messageHandlers.widgetAction.postMessage(JSON.stringify({
+                            api: "junchat",
+                            action: "call_connected",
+                            version: 1
+                        }));
+                    } catch (error) {
+                        console.warn("Failed to report Junchat call connected event", error);
+                    }
+                };
+
+                const originalAddEventListener = RTCPeerConnection.prototype.addEventListener;
+                const originalRemoveEventListener = RTCPeerConnection.prototype.removeEventListener;
+                const wrappedTrackListeners = typeof WeakMap === "function" ? new WeakMap() : null;
+                if (typeof originalAddEventListener === "function") {
+                    RTCPeerConnection.prototype.addEventListener = function(type, listener, options) {
+                        if (type !== "track" || typeof listener !== "function") {
+                            return originalAddEventListener.call(this, type, listener, options);
+                        }
+
+                        let wrappedListener = wrappedTrackListeners ? wrappedTrackListeners.get(listener) : null;
+                        if (!wrappedListener) {
+                            wrappedListener = function(event) {
+                                reportCallConnected();
+                                return listener.apply(this, arguments);
+                            };
+                            if (wrappedTrackListeners) {
+                                wrappedTrackListeners.set(listener, wrappedListener);
+                            }
+                        }
+                        return originalAddEventListener.call(this, type, wrappedListener, options);
+                    };
+                }
+                if (typeof originalRemoveEventListener === "function" && wrappedTrackListeners) {
+                    RTCPeerConnection.prototype.removeEventListener = function(type, listener, options) {
+                        if (type === "track" && typeof listener === "function") {
+                            const wrappedListener = wrappedTrackListeners.get(listener);
+                            if (wrappedListener) {
+                                return originalRemoveEventListener.call(this, type, wrappedListener, options);
+                            }
+                        }
+                        return originalRemoveEventListener.call(this, type, listener, options);
+                    };
+                }
+
+                const onTrackDescriptor = Object.getOwnPropertyDescriptor(RTCPeerConnection.prototype, "ontrack");
+                if (onTrackDescriptor && onTrackDescriptor.configurable) {
+                    Object.defineProperty(RTCPeerConnection.prototype, "ontrack", {
+                        configurable: true,
+                        enumerable: onTrackDescriptor.enumerable,
+                        get: function() {
+                            return onTrackDescriptor.get ? onTrackDescriptor.get.call(this) : this.__junchatOnTrack;
+                        },
+                        set: function(listener) {
+                            const wrappedListener = typeof listener === "function" ? function(event) {
+                                reportCallConnected();
+                                return listener.apply(this, arguments);
+                            } : listener;
+
+                            if (onTrackDescriptor.set) {
+                                onTrackDescriptor.set.call(this, wrappedListener);
+                            } else {
+                                this.__junchatOnTrack = wrappedListener;
+                            }
+                        }
+                    });
+                }
+            };
+
+            try {
+                localStorage.removeItem("matrix-setting-custom-livekit-url");
+                localStorage.setItem("i18nextLng", junchatLanguage);
+            } catch (error) {
+                console.warn("Failed to clear Junchat LiveKit transport override", error);
+            }
+
+            try {
+                Object.defineProperty(window.navigator, "language", { get: () => junchatLanguage, configurable: true });
+                Object.defineProperty(window.navigator, "languages", { get: () => [junchatLanguage], configurable: true });
+                Object.defineProperty(Navigator.prototype, "language", { get: () => junchatLanguage, configurable: true });
+                Object.defineProperty(Navigator.prototype, "languages", { get: () => [junchatLanguage], configurable: true });
+                document.documentElement.lang = junchatLanguage;
+            } catch (error) {
+                console.warn("Failed to set Junchat Element Call language", error);
+            }
+
+            if (document.readyState === "loading") {
+                document.addEventListener("DOMContentLoaded", startJunchatTextObserver, { once: true });
+            } else {
+                startJunchatTextObserver();
+            }
+            installJunchatAudioOnlyCapture();
+            installJunchatSdpDiagnostics();
+            installJunchatCallConnectedToneBridge();
+
+            if (!window.__junchatConfigPatched && typeof window.fetch === "function") {
+                window.__junchatConfigPatched = true;
+                const originalFetch = window.fetch.bind(window);
+                window.fetch = async (input, init) => {
+                    const response = await originalFetch(input, init);
+
+                    try {
+                        const requestURL = typeof input === "string" ? input : input && input.url;
+                        const resolvedURL = new URL(requestURL || response.url || "", window.location.href);
+                        const isConfigRequest = resolvedURL.pathname.endsWith("/config.json") || requestURL === "config.json";
+                        const translationLocale = resolvedURL.pathname.includes("/zh-Hant-app-") ? "zh-Hant" :
+                            resolvedURL.pathname.includes("/zh-Hans-app-") ? "zh-Hans" :
+                            resolvedURL.pathname.includes("/en-app-") ? junchatLanguage : null;
+
+                        if (!isConfigRequest && !translationLocale) {
+                            return response;
+                        }
+
+                        const config = await response.clone().json();
+                        const headers = new Headers(response.headers);
+                        headers.set("content-type", "application/json");
+
+                        const body = isConfigRequest ? mergeJunchatConfig(config) : deepMerge(config, junchatTranslations[translationLocale]);
+
+                        return new Response(JSON.stringify(body), {
+                            status: response.status,
+                            statusText: response.statusText,
+                            headers
+                        });
+                    } catch (error) {
+                        console.warn("Failed to prepare Junchat Element Call config", error);
+                        return response;
+                    }
+                };
+            }
+        })();
+    """
+    }
+
+    // swiftformat:enable indent
+
     func recordCapturePermission(_ type: WKMediaCaptureType, granted: Bool) {
         let sources: [(CallDiagnosticEvent.Source, AVMediaType)]
         switch type {

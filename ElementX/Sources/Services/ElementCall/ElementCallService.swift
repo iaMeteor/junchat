@@ -65,12 +65,21 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
         let timeoutTask: Task<Void, Never>
     }
 
+    private struct ApplicationActiveWaiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Bool, Never>
+        let observer: NSObjectProtocol
+        let timeoutTask: Task<Void, Never>
+    }
+
     private let pushRegistry: PKPushRegistry
     private let callController: any CXCallControllerProtocol
     private var callProvider: CXProviderProtocol
     private let timeProvider: TimeProvider
     private let ignoresCallKitEndActions: Bool
     private let fulfillCallKitAction: @MainActor (CXAction) -> Void
+    private let applicationStateProvider: @MainActor () -> UIApplication.State
+    private let notificationCenter: NotificationCenter
 
     private weak var clientProxy: ClientProxyProtocol? {
         didSet {
@@ -123,6 +132,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
     private var endUnansweredCallTask: Task<Void, Never>?
     private var answerCallTask: Task<Void, Never>?
     private var answerCallHandoffIdentity: IncomingCallIdentity?
+    private var applicationActiveWaiter: ApplicationActiveWaiter?
     private var callProviderAudioSessionDeactivationGeneration = UUID()
     private var callProviderAudioSessionDeactivationWaiter: CallProviderAudioSessionDeactivationWaiter?
     private var activeCallKitIDs = Set<UUID>() {
@@ -166,6 +176,7 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
     var hasPendingAnswerCallHandoff: Bool {
         answerCallHandoffIdentity != nil ||
             answerCallTask != nil ||
+            applicationActiveWaiter != nil ||
             callProviderAudioSessionDeactivationWaiter != nil
     }
 
@@ -181,13 +192,17 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
          timeProvider: TimeProvider? = nil,
          appSettings: AppSettings? = nil,
          ignoresCallKitEndActions: Bool = ignoresCallKitEndActionsByDefault,
-         fulfillCallKitAction: @escaping @MainActor (CXAction) -> Void = { $0.fulfill() }) {
+         fulfillCallKitAction: @escaping @MainActor (CXAction) -> Void = { $0.fulfill() },
+         applicationStateProvider: @escaping @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState },
+         notificationCenter: NotificationCenter = .default) {
         pushRegistry = PKPushRegistry(queue: nil)
 
         self.timeProvider = timeProvider ?? TimeProvider(clock: ContinuousClock(), now: Date.init)
         self.callController = callController ?? CXCallController()
         self.ignoresCallKitEndActions = ignoresCallKitEndActions
         self.fulfillCallKitAction = fulfillCallKitAction
+        self.applicationStateProvider = applicationStateProvider
+        self.notificationCenter = notificationCenter
 
         if let callProvider {
             self.callProvider = callProvider
@@ -553,6 +568,17 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
                 return
             }
 
+            let didBecomeActive = await waitForApplicationToBecomeActive()
+            guard !Task.isCancelled,
+                  answerCallHandoffIdentity == incomingCallIdentity,
+                  isCurrentIncomingCall(incomingCallIdentity) else {
+                return
+            }
+
+            if !didBecomeActive {
+                MXLog.warning("[JunchatCall] Timed out waiting for app to become active during CallKit answer handoff")
+            }
+
             let audioSessionDeactivationGeneration = callProviderAudioSessionDeactivationGeneration
             activeCallKitIDs.remove(incomingCallID.callKitID)
             callProvider.reportCall(with: incomingCallID.callKitID, endedAt: nil, reason: .remoteEnded)
@@ -583,8 +609,63 @@ class ElementCallService: NSObject, ElementCallServiceProtocol, @preconcurrency 
         let task = answerCallTask
         answerCallTask = nil
         task?.cancel()
+        resumeApplicationActiveWaiter(result: false)
         resumeCallProviderAudioSessionDeactivationWaiter(result: false)
         schedulePendingRingtoneUpdate()
+    }
+
+    private func waitForApplicationToBecomeActive() async -> Bool {
+        guard applicationStateProvider() != .active else {
+            return true
+        }
+
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: false)
+                    return
+                }
+
+                guard applicationStateProvider() != .active else {
+                    continuation.resume(returning: true)
+                    return
+                }
+
+                let observer = notificationCenter.addObserver(forName: UIApplication.didBecomeActiveNotification,
+                                                              object: nil,
+                                                              queue: .main) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.resumeApplicationActiveWaiter(id: waiterID, result: true)
+                    }
+                }
+                let timeoutTask = Task { @MainActor [weak self] in
+                    try? await self?.timeProvider.clock.sleep(for: .seconds(15))
+                    guard let self, !Task.isCancelled else { return }
+                    resumeApplicationActiveWaiter(id: waiterID, result: false)
+                }
+                applicationActiveWaiter = .init(id: waiterID,
+                                                continuation: continuation,
+                                                observer: observer,
+                                                timeoutTask: timeoutTask)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.resumeApplicationActiveWaiter(id: waiterID, result: false)
+            }
+        }
+    }
+
+    private func resumeApplicationActiveWaiter(id: UUID? = nil, result: Bool) {
+        guard let waiter = applicationActiveWaiter,
+              id == nil || waiter.id == id else {
+            return
+        }
+
+        applicationActiveWaiter = nil
+        notificationCenter.removeObserver(waiter.observer)
+        waiter.timeoutTask.cancel()
+        waiter.continuation.resume(returning: result)
     }
 
     private func waitForCallProviderAudioSessionDeactivation(after generation: UUID) async -> Bool {

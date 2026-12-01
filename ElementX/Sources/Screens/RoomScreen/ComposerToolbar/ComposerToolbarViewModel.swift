@@ -263,7 +263,9 @@ final class ComposerToolbarViewModel: ComposerToolbarViewModelType, ComposerTool
             }
             set(mode: mode)
         case .setText(let plainText, let htmlText):
-            if let htmlText, context.composerFormattingEnabled {
+            let decodedLinkPresentation = JunchatLinkPresentation.decodeDraftHTML(htmlText)
+            state.bindings.linkPresentation = decodedLinkPresentation.presentation
+            if let htmlText = decodedLinkPresentation.html, context.composerFormattingEnabled {
                 set(text: htmlText)
             } else {
                 set(text: plainText)

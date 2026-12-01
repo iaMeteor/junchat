@@ -140,6 +140,37 @@ struct GlobalIncomingCallPresentationTests {
 
         #expect(candidate == nil)
     }
+
+    @Test
+    func dismissingExitedGroupCallRoomSuppressesImmediateReRingUntilCallEnds() {
+        var presentation = GlobalIncomingCallPresentation()
+        let activeGroupCall = [
+            room(id: "group-call",
+                 name: "测试群组",
+                 hasOngoingCall: true,
+                 activeCallIntent: .audio,
+                 activeRoomCallParticipants: ["@alice:junchat.yyzs120.cn", "@bob:junchat.yyzs120.cn"])
+        ]
+
+        presentation.dismiss(roomID: "group-call")
+
+        #expect(presentation.candidate(from: activeGroupCall,
+                                       ongoingCallRoomID: nil,
+                                       pendingIncomingCallIdentity: nil,
+                                       ownUserID: "@me:junchat.yyzs120.cn") == nil)
+
+        // Once the ongoing call finishes, a new future call in the same room can ring again.
+        #expect(presentation.candidate(from: [room(id: "group-call", hasOngoingCall: false)],
+                                       ongoingCallRoomID: nil,
+                                       pendingIncomingCallIdentity: nil,
+                                       ownUserID: "@me:junchat.yyzs120.cn") == nil)
+
+        let nextCandidate = presentation.candidate(from: activeGroupCall,
+                                                   ongoingCallRoomID: nil,
+                                                   pendingIncomingCallIdentity: nil,
+                                                   ownUserID: "@me:junchat.yyzs120.cn")
+        #expect(nextCandidate?.roomID == "group-call")
+    }
     
     private func room(id: String,
                       name: String? = nil,

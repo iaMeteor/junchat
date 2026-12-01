@@ -39,6 +39,7 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
     private let flowParameters: CommonFlowParameters
     private let callScreenCoordinatorFactory: CallScreenCoordinatorFactory
     private let callDiagnosticsCollector: CallDiagnosticsCollector?
+    private let now: () -> Date
 
     private var userSession: UserSessionProtocol {
         flowParameters.userSession
@@ -107,12 +108,14 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
          flowParameters: CommonFlowParameters,
          verificationPromptDecisionStore: VerificationPromptDecisionStoreProtocol,
          callDiagnosticsCollector: CallDiagnosticsCollector? = nil,
+         now: @escaping () -> Date = Date.init,
          callScreenCoordinatorFactory: @escaping CallScreenCoordinatorFactory = { CallScreenCoordinator(parameters: $0) }) {
         self.navigationRootCoordinator = navigationRootCoordinator
         self.appLockService = appLockService
         self.flowParameters = flowParameters
         self.callScreenCoordinatorFactory = callScreenCoordinatorFactory
         self.callDiagnosticsCollector = callDiagnosticsCollector
+        self.now = now
 
         navigationTabCoordinator = NavigationTabCoordinator()
         navigationRootCoordinator.setRootCoordinator(navigationTabCoordinator)
@@ -875,6 +878,7 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
                     MXLog.info("Restoring call after PiP presentation.")
                     navigationTabCoordinator.setOverlayPresentationMode(.fullScreen)
                 case .dismiss:
+                    dismissPresentedCallFromIncomingOverlay()
                     clearPresentedCallScreenState()
                     navigationTabCoordinator.setOverlayCoordinator(nil)
                 }
@@ -882,7 +886,7 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
 
         presentedCallScreenRoomID = configuration.callRoomID
         presentedCallScreenIncomingCallIdentity = configuration.incomingCallIdentity
-        presentedCallScreenStartedAt = Date()
+        presentedCallScreenStartedAt = now()
         callScreenHasSeenRemoteParticipant = false
         self.callScreenCoordinator = callScreenCoordinator
         callPresentationRequestID = nil
@@ -918,6 +922,7 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
         await existingCallScreenCoordinator.stopAndWaitForTeardown()
         guard callScreenCoordinator === existingCallScreenCoordinator else { return }
 
+        dismissPresentedCallFromIncomingOverlay()
         clearPresentedCallScreenState()
         if navigationTabCoordinator.overlayCoordinator === existingCallScreenCoordinator {
             navigationTabCoordinator.setOverlayCoordinator(nil)
@@ -930,6 +935,7 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
         }
 
         guard let callScreenCoordinator, isCallScreenOverlayPresented else {
+            dismissPresentedCallFromIncomingOverlay()
             clearPresentedCallScreenState()
             return
         }
@@ -937,10 +943,17 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
         await callScreenCoordinator.stopAndWaitForTeardown()
         guard self.callScreenCoordinator === callScreenCoordinator else { return }
 
+        dismissPresentedCallFromIncomingOverlay()
         clearPresentedCallScreenState()
         if navigationTabCoordinator.overlayCoordinator === callScreenCoordinator {
             navigationTabCoordinator.setOverlayCoordinator(nil)
         }
+    }
+
+    private func dismissPresentedCallFromIncomingOverlay() {
+        guard let roomID = presentedCallScreenRoomID else { return }
+        globalIncomingCallPresentation.dismiss(roomID: roomID,
+                                               incomingCallIdentity: presentedCallScreenIncomingCallIdentity)
     }
 
     private func dismissEndedCallScreenIfNeeded(rooms: [RoomSummary], ongoingCallRoomID: String?) {
@@ -969,17 +982,19 @@ class UserSessionFlowCoordinator: FlowCoordinatorProtocol {
             return
         }
 
-        let initialSyncGracePeriod: TimeInterval = 8
-        let callScreenAge = presentedCallScreenStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-        if !callScreenHasSeenRemoteParticipant, callScreenAge < initialSyncGracePeriod {
+        let isOutgoingCall = presentedCallScreenIncomingCallIdentity == nil
+        let noRemoteGracePeriod: TimeInterval = isOutgoingCall ? 90 : 8
+        let callScreenAge = presentedCallScreenStartedAt.map { now().timeIntervalSince($0) } ?? 0
+        if !callScreenHasSeenRemoteParticipant, callScreenAge < noRemoteGracePeriod {
             endedCallDismissalWorkItem?.cancel()
             endedCallDismissalWorkItem = nil
             let initialSyncDetails = [
                 "participantCount=\(room.activeRoomCallParticipants.count)",
                 "includesOwnUser=\(room.activeRoomCallParticipants.contains(userSession.clientProxy.userID))",
+                "isOutgoing=\(isOutgoingCall)",
                 "age=\(String(format: "%.2f", callScreenAge))s"
             ].joined(separator: " ")
-            MXLog.info("[JunchatCall] keeping call overlay during initial membership sync \(initialSyncDetails)")
+            MXLog.info("[JunchatCall] keeping call overlay before remote participant joins \(initialSyncDetails)")
             return
         }
 

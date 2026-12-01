@@ -128,3 +128,61 @@ actor PrivacyModeService: PrivacyModeServiceProtocol {
         error == .cancelled ? .failure(.cancelled) : .failure(.transport(error))
     }
 }
+
+enum PrivacyModeSendAuthorityGate {
+    private enum ResolutionError: Error {
+        case timedOut
+    }
+
+    static let defaultTimeout: Duration = .seconds(1)
+
+    static func resolve(emergencyPrivacyModeEnabled: Bool = false,
+                        privacyModeService: PrivacyModeServiceProtocol,
+                        roomID: String,
+                        authorityTimeout: Duration = defaultTimeout) async -> Bool? {
+        if let cachedValue = await privacyModeService.cachedValue(roomID: roomID) {
+            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || cachedValue
+        }
+
+        guard !Task.isCancelled else {
+            return nil
+        }
+
+        do {
+            // Exiting the group waits for the cancelled load, preventing migration writes after send begins.
+            let enabled = try await withThrowingTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    let result = await privacyModeService.load(roomID: roomID)
+                    try Task.checkCancellation()
+
+                    switch result {
+                    case .success(let enabled):
+                        return enabled
+                    case .failure:
+                        return await privacyModeService.cachedValue(roomID: roomID) ?? false
+                    }
+                }
+
+                group.addTask {
+                    try await Task.sleep(for: authorityTimeout)
+                    try Task.checkCancellation()
+                    await privacyModeService.cancelLoadAndWait(roomID: roomID)
+                    throw ResolutionError.timedOut
+                }
+
+                defer { group.cancelAll() }
+                return try await group.next() ?? false
+            }
+
+            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || enabled
+        } catch ResolutionError.timedOut {
+            guard !Task.isCancelled else {
+                return nil
+            }
+            let cachedValue = await privacyModeService.cachedValue(roomID: roomID) ?? false
+            return Task.isCancelled ? nil : emergencyPrivacyModeEnabled || cachedValue
+        } catch {
+            return nil
+        }
+    }
+}

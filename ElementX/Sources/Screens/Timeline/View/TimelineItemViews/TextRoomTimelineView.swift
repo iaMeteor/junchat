@@ -73,6 +73,7 @@ struct TextRoomTimelineView: View, TextBasedRoomTimelineViewProtocol {
             VStack(alignment: .leading, spacing: 8) {
                 if let shareCard, presentation == .card, shareCard.shouldReplaceBody {
                     JunchatShareCardView(card: shareCard, metadata: shareCardMetadata) {
+                        guard context?.viewState.messageSelectionState.isActive != true else { return }
                         UIApplication.shared.open(shareCard.url)
                     }
                 } else {
@@ -80,6 +81,7 @@ struct TextRoomTimelineView: View, TextBasedRoomTimelineViewProtocol {
 
                     if let shareCard, presentation == .card {
                         JunchatShareCardView(card: shareCard, metadata: shareCardMetadata) {
+                            guard context?.viewState.messageSelectionState.isActive != true else { return }
                             UIApplication.shared.open(shareCard.url)
                         }
                     } else if !renderedPreviewURLs.isEmpty {

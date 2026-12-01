@@ -120,16 +120,33 @@ class NotificationHandler {
         contentHandler(content)
     }
 
-    private func reconcileBadge(userID: String?,
-                                roomID: String,
-                                eventID: String,
-                                contributesToBadge: Bool?) {
-        let correctedBadge = settings.notificationBadgeRoomLedger.applyNotification(userID: userID,
-                                                                                    roomID: roomID,
-                                                                                    eventID: eventID,
-                                                                                    contributesToBadge: contributesToBadge,
-                                                                                    isAuthoritative: notificationContent.hasAuthoritativeBadgeForDelivery,
-                                                                                    fallback: notificationContent.badgeForDelivery)
+    func reconcileBadge(userID: String?,
+                        roomID: String,
+                        eventID: String,
+                        contributesToBadge: Bool?) {
+        Self.reconcileBadge(on: notificationContent,
+                            ledger: settings.notificationBadgeRoomLedger,
+                            userID: userID,
+                            roomID: roomID,
+                            eventID: eventID,
+                            contributesToBadge: contributesToBadge,
+                            tag: tag)
+    }
+
+    static func reconcileBadge(on notificationContent: UNMutableNotificationContent,
+                               ledger: NotificationBadgeRoomLedger,
+                               userID: String?,
+                               roomID: String,
+                               eventID: String,
+                               contributesToBadge: Bool?,
+                               tag: String = "") {
+        let correctedBadge = ledger.applyNotification(userID: userID,
+                                                      roomID: roomID,
+                                                      eventID: eventID,
+                                                      contributesToBadge: contributesToBadge,
+                                                      isAuthoritative: notificationContent.hasAuthoritativeBadgeForDelivery,
+                                                      serverSnapshot: notificationContent.orderedBadgeSnapshot,
+                                                      fallback: notificationContent.badgeForDelivery)
         notificationContent.overrideBadgeForDelivery(correctedBadge)
         MXLog.info("\(tag) Reconciled badge value: \(correctedBadge?.stringValue ?? "nil")")
     }

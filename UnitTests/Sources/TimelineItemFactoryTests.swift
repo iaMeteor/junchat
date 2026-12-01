@@ -68,7 +68,7 @@ struct TimelineItemFactoryTests {
         let factory = RoomTimelineItemFactory(userID: ownUserID,
                                               attributedStringBuilder: AttributedStringBuilder(mentionBuilder: MentionBuilder()),
                                               stateEventStringBuilder: RoomStateEventStringBuilder(userID: ownUserID))
-        let event = EventTimelineItem.mockMessage(configuration: .init(latestJSON: """
+        let event = EventTimelineItem.mockMessage(configuration: .init(originalJSON: """
         {
           "content": { "msgtype": "m.text", "body": "cached message" },
           "unsigned": {

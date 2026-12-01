@@ -80,6 +80,7 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
 
     private var cancellables: Set<AnyCancellable> = []
     private var unlockedWithEmergencyPrivacyPIN = false
+    private var pendingDisableAccountForForceLogout = false
 
     /// Whether or not biometric unlock should be attempted instead of asking for a PIN.
     private var isBiometricUnlockAvailable: Bool {
@@ -143,7 +144,13 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
 
     private func configureStateMachine() {
         stateMachine.addRouteMapping { [weak self] event, fromState, _ in
-            guard let self, appLockService.isEnabled else { return fromState }
+            guard let self else { return fromState }
+
+            if event == .serviceDisabled {
+                return fromState == .initial ? .initial : .unlocked
+            }
+
+            guard appLockService.isEnabled else { return fromState }
 
             switch (fromState, event) {
             case (.initial, .start):
@@ -175,9 +182,6 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
 
             // Transition to a valid state when enabling the service for the first time.
             case (.initial, .serviceEnabled):
-                return .unlocked
-            // Transition to a valid state once the service is disabled following a forced logout.
-            case (.loggingOut, .serviceDisabled):
                 return .unlocked
 
             default:
@@ -212,7 +216,9 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
                 unlockedWithEmergencyPrivacyPIN = false
                 actionsSubject.send(.unlockApp)
             case (_, .loggingOut):
-                actionsSubject.send(.forceLogout)
+                let shouldDisableAccount = pendingDisableAccountForForceLogout
+                pendingDisableAccountForForceLogout = false
+                actionsSubject.send(shouldDisableAccount ? .disableAccountAndForceLogout : .forceLogout)
             default:
                 fatalError("Unhandled transition.")
             }
@@ -250,8 +256,10 @@ class AppLockFlowCoordinator: CoordinatorProtocol {
                 appSettings.junchatEmergencyPrivacyModeEnabled = false
                 stateMachine.tryEvent(.didUnlockWithPIN)
             case .emergencyAccountDisableRequested:
-                actionsSubject.send(.disableAccountAndForceLogout)
+                pendingDisableAccountForForceLogout = true
+                stateMachine.tryEvent(.forceLogout)
             case .forceLogout:
+                pendingDisableAccountForForceLogout = false
                 stateMachine.tryEvent(.forceLogout)
             }
         }

@@ -13,6 +13,7 @@ import Combine
 import MatrixRustSDKMocks
 import PushKit
 import Testing
+import UIKit
 
 @MainActor
 final class ElementCallServiceTests {
@@ -1200,6 +1201,99 @@ extension ElementCallServiceTests {
 
         service.tearDownCallSession(generation: generation)
         await waitUntil { callProvider.configuration.ringtoneSound == JunchatCallRingtone.softBell.soundName }
+    }
+
+    @Test
+    func lockscreenAnswerHandoffWaitsUntilApplicationBecomesActive() async throws {
+        let notificationCenter = NotificationCenter()
+        var applicationState: UIApplication.State = .background
+        let dateProvider: () -> Date = { self.currentDate }
+        service = ElementCallService(callProvider: callProvider,
+                                     callController: callController,
+                                     timeProvider: TimeProvider(clock: testClock, now: dateProvider),
+                                     ignoresCallKitEndActions: false,
+                                     fulfillCallKitAction: callKitActionRecorder.fulfill,
+                                     applicationStateProvider: { applicationState },
+                                     notificationCenter: notificationCenter)
+
+        let roomID = "!lockscreen:example.com"
+        await receiveIncomingPush(PKPushPayloadMock()
+            .updatingExpiration(currentDate, lifetime: 30)
+            .updatingRoomID(roomID)
+            .updatingRTCNotificationID("$lockscreen"))
+        let incomingCallIdentity = try #require(service.incomingCallIdentityPublisher.value)
+        var startedRoomID: String?
+        let cancellable = service.actions.sink { action in
+            if case .startCall(let roomID, _, _) = action {
+                startedRoomID = roomID
+            }
+        }
+        let provider = CXProvider(configuration: CXProviderConfiguration())
+
+        service.provider(provider, perform: CXAnswerCallAction(call: incomingCallIdentity.callKitID))
+        await Task.yield()
+        await testClock.advance(by: .seconds(1))
+        await Task.yield()
+
+        // While the device is still locked/backgrounded, CallKit must stay alive.
+        #expect(service.hasPendingAnswerCallHandoff)
+        #expect(!callProvider.reportCallWithEndedAtReasonCalled)
+        #expect(startedRoomID == nil)
+
+        applicationState = .active
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        await waitUntil {
+            self.callProvider.reportCallWithEndedAtReasonReceivedInvocations.contains {
+                $0.uuid == incomingCallIdentity.callKitID && $0.reason == .remoteEnded
+            }
+        }
+        service.provider(provider, didDeactivate: AVAudioSession.sharedInstance())
+        await waitUntil { startedRoomID == roomID }
+
+        #expect(startedRoomID == roomID)
+        #expect(!service.hasPendingAnswerCallHandoff)
+        withExtendedLifetime((cancellable, provider)) { }
+    }
+
+    @Test
+    func lockscreenAnswerHandoffCancelsCleanlyOnProviderReset() async throws {
+        let notificationCenter = NotificationCenter()
+        let dateProvider: () -> Date = { self.currentDate }
+        service = ElementCallService(callProvider: callProvider,
+                                     callController: callController,
+                                     timeProvider: TimeProvider(clock: testClock, now: dateProvider),
+                                     ignoresCallKitEndActions: false,
+                                     fulfillCallKitAction: callKitActionRecorder.fulfill,
+                                     applicationStateProvider: { .background },
+                                     notificationCenter: notificationCenter)
+
+        let roomID = "!lockscreen-reset:example.com"
+        await receiveIncomingPush(PKPushPayloadMock()
+            .updatingExpiration(currentDate, lifetime: 30)
+            .updatingRoomID(roomID)
+            .updatingRTCNotificationID("$lockscreen-reset"))
+        let incomingCallIdentity = try #require(service.incomingCallIdentityPublisher.value)
+        var startedRooms = [String]()
+        let cancellable = service.actions.sink { action in
+            if case .startCall(let roomID, _, _) = action {
+                startedRooms.append(roomID)
+            }
+        }
+        let provider = CXProvider(configuration: CXProviderConfiguration())
+
+        service.provider(provider, perform: CXAnswerCallAction(call: incomingCallIdentity.callKitID))
+        await Task.yield()
+        await testClock.advance(by: .seconds(1))
+        await Task.yield()
+        #expect(service.hasPendingAnswerCallHandoff)
+
+        service.providerDidReset(provider)
+        notificationCenter.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        await testClock.advance(by: .seconds(20))
+
+        #expect(!service.hasPendingAnswerCallHandoff)
+        #expect(startedRooms.isEmpty)
+        withExtendedLifetime((cancellable, provider)) { }
     }
 }
 
