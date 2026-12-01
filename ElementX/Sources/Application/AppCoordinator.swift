@@ -57,6 +57,14 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
     private var storedAppRoute: AppRoute?
     @Consumable private var storedInlineReply: (roomID: String, message: String)?
     @Consumable private var storedRoomsToAwait: Set<String>?
+    private lazy var signOutCoordinator = AppSignOutCoordinator(stateMachine: stateMachine,
+                                                                hasActiveSession: { [weak self] in self?.userSession != nil },
+                                                                disableOwnAccountForEmergencyPIN: { [weak self] in
+                                                                    guard let userSession = self?.userSession else {
+                                                                        return .success(())
+                                                                    }
+                                                                    return await userSession.clientProxy.disableOwnAccountForEmergencyPIN()
+                                                                })
 
     init(appDelegate: AppDelegate) {
         let appHooks = AppHooks()
@@ -631,6 +639,8 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
             case (.restoringSession, .createdUserSession, .signedIn):
                 setupUserSession(isNewLogin: false)
                         
+            case (.signingOut(isSoft: true, _), .signOut(isSoft: false, _), .signingOut):
+                logout(isSoft: false)
             case (.signingOut, .signOut, .signingOut):
                 // We can ignore signOut when already in the process of signing out,
                 // such as the SDK sending an authError due to token invalidation.
@@ -828,11 +838,11 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
                 
                 switch action {
                 case .logout:
-                    stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: false))
+                    signOutCoordinator.handleUserInitiatedLogout()
                 case .clearCache:
                     stateMachine.processEvent(.clearCache)
                 case .forceLogout:
-                    stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: true))
+                    signOutCoordinator.handleForceLogout()
                 }
             }
             .store(in: &cancellables)
@@ -848,7 +858,8 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
         
     private func logout(isSoft: Bool) {
         guard let userSession else {
-            fatalError("User session not setup")
+            completeLogoutWithoutActiveSession(isSoft: isSoft)
+            return
         }
         callDiagnosticsCollector?.invalidate()
         
@@ -960,32 +971,9 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
                 guard let self else { return }
                 switch callback {
                 case .didReceiveAuthError(let isSoftLogout):
-                    stateMachine.processEvent(.signOut(isSoft: isSoftLogout, disableAppLock: false))
+                    signOutCoordinator.handleAuthError(isSoftLogout: isSoftLogout)
                 }
             }
-    }
-    
-    private func observeAppLockChanges() {
-        appLockFlowCoordinator.actions.sink { [weak self] action in
-            guard let self else { return }
-            switch action {
-            case .lockApp:
-                windowManager.switchToAlternate()
-            case .unlockApp:
-                windowManager.switchToMain()
-            case .disableAccountAndForceLogout:
-                Task {
-                    if let userSession = self.userSession,
-                       case .failure(let error) = await userSession.clientProxy.disableOwnAccountForEmergencyPIN() {
-                        MXLog.error("Emergency PIN account disable failed before forced sign-out: \(error)")
-                    }
-                    self.stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: true))
-                }
-            case .forceLogout:
-                stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: true))
-            }
-        }
-        .store(in: &cancellables)
     }
     
     private func clearCache() {
@@ -1315,6 +1303,38 @@ class AppCoordinator: AppCoordinatorProtocol, AuthenticationFlowCoordinatorDeleg
 }
 
 private extension AppCoordinator {
+    func observeAppLockChanges() {
+        appLockFlowCoordinator.actions.sink { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .lockApp:
+                windowManager.switchToAlternate()
+            case .unlockApp:
+                windowManager.switchToMain()
+            case .disableAccountAndForceLogout:
+                signOutCoordinator.handleEmergencyDisableAndForceLogout()
+            case .forceLogout:
+                signOutCoordinator.handleForceLogout()
+            }
+        }
+        .store(in: &cancellables)
+    }
+
+    func completeLogoutWithoutActiveSession(isSoft: Bool) {
+        // Emergency PIN (7878) or max failed PIN attempts can trigger forced sign-out when
+        // app lock is still active after the user already signed out (no active session).
+        MXLog.warning("Sign-out requested without an active user session; completing cleanup without crashing")
+        callDiagnosticsCollector?.invalidate()
+        windowManager.closeAllSecondaryWindows()
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        UNUserNotificationCenter.current().setBadgeCount(0)
+        notificationManager.setUserSession(nil)
+        Task { @MainActor [weak self] in
+            self?.stateMachine.processEvent(isSoft ? .showSoftLogout : .completedSigningOut)
+        }
+    }
+
     func userSessionDidChange() {
         callDiagnosticsCollector?.invalidate()
         callDiagnosticsCollector = CallDiagnosticsCollector.forSession(uploader: (userSession as? JunchatDiagnosticsProviding)?.junchatDiagnosticsUploader,
@@ -1332,5 +1352,77 @@ private extension AppCoordinator {
             startSync()
             Task { await appHooks.configure(with: userSession) }
         }
+    }
+}
+
+@MainActor
+final class AppSignOutCoordinator {
+    private let stateMachine: AppCoordinatorStateMachine
+    private let hasActiveSession: () -> Bool
+    private let disableOwnAccountForEmergencyPIN: () async -> Result<Void, ClientProxyError>
+
+    private var emergencyDisableTask: Task<Void, Never>?
+
+    var isEmergencyDisableInProgress: Bool {
+        emergencyDisableTask != nil
+    }
+
+    init(stateMachine: AppCoordinatorStateMachine,
+         hasActiveSession: @escaping () -> Bool,
+         disableOwnAccountForEmergencyPIN: @escaping () async -> Result<Void, ClientProxyError>) {
+        self.stateMachine = stateMachine
+        self.hasActiveSession = hasActiveSession
+        self.disableOwnAccountForEmergencyPIN = disableOwnAccountForEmergencyPIN
+    }
+
+    @discardableResult
+    func handleEmergencyDisableAndForceLogout() -> Task<Void, Never> {
+        if let emergencyDisableTask {
+            return emergencyDisableTask
+        }
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { emergencyDisableTask = nil }
+
+            if hasActiveSession(),
+               case .failure(let error) = await disableOwnAccountForEmergencyPIN() {
+                MXLog.error("Emergency PIN account disable failed before forced sign-out: \(error)")
+            }
+
+            stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: true))
+        }
+        emergencyDisableTask = task
+        return task
+    }
+
+    func handleForceLogout() {
+        guard !isEmergencyDisableInProgress else {
+            return
+        }
+        stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: true))
+    }
+
+    func handleUserInitiatedLogout() {
+        guard !isEmergencyDisableInProgress else {
+            return
+        }
+        stateMachine.processEvent(.signOut(isSoft: false, disableAppLock: false))
+    }
+
+    func handleAuthError(isSoftLogout: Bool) {
+        if isEmergencyDisableInProgress {
+            // The emergency PIN flow will issue a full forced sign-out with app lock disabled
+            // as soon as account disable finishes; suppress concurrent auth-error sign-outs.
+            MXLog.info("Suppressing auth-error sign-out while emergency PIN account disable is in progress")
+            return
+        }
+
+        if case .signingOut = stateMachine.state {
+            // Avoid downgrading an already active full logout or losing `disableAppLock`.
+            return
+        }
+
+        stateMachine.processEvent(.signOut(isSoft: isSoftLogout, disableAppLock: false))
     }
 }

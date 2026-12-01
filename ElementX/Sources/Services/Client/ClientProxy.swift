@@ -1074,42 +1074,12 @@ class ClientProxy: ClientProxyProtocol {
     func changePassword(oldPassword: String, newPassword: String, logoutDevices: Bool) async -> Result<Void, ClientProxyError> {
         do {
             let session = try client.session()
-            let url = try junchatPasswordChangeURL(session: session)
-            let auth = JunchatPasswordChangeAuth(userID: userID, password: oldPassword)
-            
-            let firstResponse = try await submitPasswordChange(url: url,
-                                                               accessToken: session.accessToken,
-                                                               body: JunchatPasswordChangeRequest(newPassword: newPassword,
-                                                                                                  logoutDevices: logoutDevices,
-                                                                                                  auth: auth))
-            if 200..<300 ~= firstResponse.statusCode {
-                return .success(())
-            }
-            
-            if firstResponse.statusCode == 401,
-               let uiaSession = firstResponse.uiaSession {
-                var retryAuth = auth
-                retryAuth.session = uiaSession
-                let retryResponse = try await submitPasswordChange(url: url,
-                                                                   accessToken: session.accessToken,
-                                                                   body: JunchatPasswordChangeRequest(newPassword: newPassword,
-                                                                                                      logoutDevices: logoutDevices,
-                                                                                                      auth: retryAuth))
-                if 200..<300 ~= retryResponse.statusCode {
-                    return .success(())
-                }
-                
-                if retryResponse.statusCode == 401 || retryResponse.statusCode == 403 {
-                    return .failure(.forbiddenAccess)
-                }
-            }
-            
-            if firstResponse.statusCode == 401 || firstResponse.statusCode == 403 {
-                return .failure(.forbiddenAccess)
-            }
-            
-            MXLog.error("Failed changing account password: HTTP \(firstResponse.statusCode)")
-            return .failure(.invalidResponse)
+            return await JunchatPasswordChangeClient().changePassword(homeserverURL: session.homeserverUrl,
+                                                                      userID: userID,
+                                                                      accessToken: session.accessToken,
+                                                                      oldPassword: oldPassword,
+                                                                      newPassword: newPassword,
+                                                                      logoutDevices: logoutDevices)
         } catch let error as ClientProxyError {
             return .failure(error)
         } catch {
@@ -1126,39 +1096,6 @@ class ClientProxy: ClientProxyProtocol {
             MXLog.error("Failed retrieving recently visited rooms with error: \(error)")
             return .failure(.sdkError(error))
         }
-    }
-    
-    private func junchatPasswordChangeURL(session: Session) throws -> URL {
-        guard let homeserverURL = URL(string: session.homeserverUrl) else {
-            MXLog.error("Failed building Junchat password change URL: invalid homeserver URL \(session.homeserverUrl)")
-            throw ClientProxyError.invalidServerName
-        }
-        
-        return homeserverURL
-            .appending(path: "_matrix")
-            .appending(path: "client")
-            .appending(path: "v3")
-            .appending(path: "account")
-            .appending(path: "password")
-    }
-    
-    private func submitPasswordChange(url: URL,
-                                      accessToken: String,
-                                      body: JunchatPasswordChangeRequest) async throws -> JunchatPasswordChangeResponse {
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        
-        let (data, response) = try await URLSession.shared.dataWithRetry(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw ClientProxyError.invalidResponse
-        }
-        
-        let uiaSession = try? JSONDecoder().decode(JunchatPasswordChangeUIAResponse.self, from: data).session
-        return JunchatPasswordChangeResponse(statusCode: httpResponse.statusCode, uiaSession: uiaSession)
     }
 
     static func clientProxyError(for error: JunchatContactsServiceError) -> ClientProxyError {

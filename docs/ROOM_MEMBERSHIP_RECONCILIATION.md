@@ -17,13 +17,17 @@ Restrictions persist per account; an authenticated rejoin clears them.
 `ClientProxy.roomMembershipReconciliationEnabled` defaults to `false`; no
 production construction enables it. The reader/store/navigation integration is
 implemented and tested, but is not deployed or a device-accepted repair yet.
-Existing persisted restrictions are retained even when new queries are disabled.
+When disabled (`isEnabled == false`), service initialization clears any
+previously persisted per-account exclusions and publishes an empty excluded set
+so rolling back the flag immediately lifts stale room suppression.
 
 Deploy the backward-compatible server endpoint first, then verify empty/purged
 rooms, invite/rejoin, offline/reconnect and per-account isolation. Verify incoming
 calls too: room lookup is shared with call setup and the enabled query has a
 10-second timeout. Do not enable this on a release solely because unit tests pass.
-Disabling the construction flag stops new queries without deleting data.
+Disabling the construction flag stops new queries and clears previously persisted
+membership restrictions on the next service initialization without touching room
+data, media, or keys.
 
 This is access reconciliation, not remote erasure. No automatic leave/forget,
 media deletion, key deletion or server mutation occurs. Existing old versions

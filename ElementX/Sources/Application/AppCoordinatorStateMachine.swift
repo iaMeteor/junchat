@@ -81,6 +81,10 @@ class AppCoordinatorStateMachine {
         // Transitions with associated values need to be handled through `addRouteMapping`
         stateMachine.addRouteMapping { event, fromState, _ in
             switch (fromState, event) {
+            case (.signingOut(let existingIsSoft, let existingDisableAppLock), .signOut(let isSoft, let disableAppLock)):
+                // Never downgrade an active full logout to soft logout or lose a forced app-lock disable.
+                return .signingOut(isSoft: existingIsSoft && isSoft,
+                                   disableAppLock: existingDisableAppLock || disableAppLock)
             case (_, .signOut(let isSoft, let disableAppLock)):
                 return .signingOut(isSoft: isSoft, disableAppLock: disableAppLock)
             default:
