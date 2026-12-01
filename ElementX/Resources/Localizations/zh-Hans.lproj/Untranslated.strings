@@ -13,6 +13,7 @@
 "link_presentation_card" = "卡片";
 "link_presentation_picker_title" = "链接显示方式";
 "link_presentation_text" = "纯文本";
+"notification_privacy_controlled_message" = "收到一条阅后即焚消息";
 "screen_message_forwarding_added_to_send_queue" = "已加入发送队列";
 "screen_message_forwarding_adding" = "加入中";
 "screen_message_forwarding_adding_to_send_queue" = "正在加入发送队列";
@@ -28,6 +29,7 @@
 "screen_message_forwarding_send_again" = "再次发送";
 "screen_room_message_selection_changed_error" = "部分所选消息已不可用，请重新选择后再转发。";
 "screen_room_message_selection_delete_confirmation_title" = "删除消息？";
+"screen_room_message_selection_delete_partial_failure" = "%1$d/%2$d 条消息删除失败";
 "screen_roomlist_mark_all_as_read_dialog_content" = "此操作会发送已读回执，并可能开始消息过期计时。待处理邀请将保留。";
 "screen_roomlist_mark_all_as_read_success" = "所有聊天已标为已读";
 "soft_logout_clear_data_dialog_content" = "要清除此设备上当前存储的所有数据吗？\n重新登录后可访问你的账号数据和消息。";

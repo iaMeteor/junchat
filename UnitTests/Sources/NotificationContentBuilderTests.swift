@@ -273,4 +273,92 @@ struct NotificationContentBuilderTests {
         #expect(notificationContent.body == L10n.notificationIncomingCall)
         #expect(notificationContent.sound != nil)
     }
+
+    @Test
+    mutating func privacyControlledTextMessageUsesGenericPlaceholder() async {
+        let notificationItem = NotificationItemProxyMock(.init(roomID: "!test:matrix.org",
+                                                               receiverID: "@bob:matrix.org",
+                                                               senderDisplayName: "Alice",
+                                                               roomDisplayName: "Alice",
+                                                               roomJoinedMembers: 2,
+                                                               isRoomDirect: true,
+                                                               isRoomPrivate: true,
+                                                               isNoisy: true,
+                                                               isPrivacyControlled: true))
+
+        await notificationContentBuilder.process(notificationContent: &notificationContent,
+                                                 notificationItem: notificationItem,
+                                                 mediaProvider: mediaProvider)
+
+        #expect(notificationContent.body == UntranslatedL10n.notificationPrivacyControlledMessage)
+        #expect(notificationContent.attachments.isEmpty)
+        #expect(!mediaProvider.loadFileFromSourceFilenameCalled)
+    }
+
+    @Test
+    mutating func privacyControlledImageMessageUsesGenericPlaceholderAndSkipsMediaAttachment() async throws {
+        let mediaSource = try MediaSourceProxy(url: #require(URL(string: "mxc://matrix.org/secret-image")), mimeType: "image/png")
+        let imageContent = ImageMessageContent(filename: "secret.png",
+                                               caption: "secret caption",
+                                               formattedCaption: nil,
+                                               source: mediaSource.underlyingSource,
+                                               info: nil)
+        let event = TimelineEventSDKMock()
+        event.eventIdUnderlyingReturnValue = UUID().uuidString
+        event.contentReturnValue = .messageLike(content: .roomMessage(messageType: .image(content: imageContent), inReplyToEventId: nil))
+
+        let notificationItem = NotificationItemProxyMock(.init(event: .timeline(event: event),
+                                                               roomID: "!test:matrix.org",
+                                                               receiverID: "@bob:matrix.org",
+                                                               senderDisplayName: "Alice",
+                                                               roomDisplayName: "Alice",
+                                                               roomJoinedMembers: 2,
+                                                               isRoomDirect: true,
+                                                               isRoomPrivate: true,
+                                                               isNoisy: true,
+                                                               isPrivacyControlled: true))
+
+        await notificationContentBuilder.process(notificationContent: &notificationContent,
+                                                 notificationItem: notificationItem,
+                                                 mediaProvider: mediaProvider)
+
+        #expect(notificationContent.body == UntranslatedL10n.notificationPrivacyControlledMessage)
+        #expect(notificationContent.attachments.isEmpty)
+        #expect(!mediaProvider.loadFileFromSourceFilenameCalled)
+    }
+
+    @Test
+    mutating func privacyControlledPollUsesGenericPlaceholder() async {
+        let event = TimelineEventSDKMock()
+        event.eventIdUnderlyingReturnValue = UUID().uuidString
+        event.contentReturnValue = .messageLike(content: .poll(question: "Secret poll question?"))
+
+        let notificationItem = NotificationItemProxyMock(.init(event: .timeline(event: event),
+                                                               roomID: "!test:matrix.org",
+                                                               receiverID: "@bob:matrix.org",
+                                                               senderDisplayName: "Alice",
+                                                               roomDisplayName: "General",
+                                                               roomJoinedMembers: 4,
+                                                               isRoomDirect: false,
+                                                               isRoomPrivate: true,
+                                                               isNoisy: true,
+                                                               isPrivacyControlled: true))
+
+        await notificationContentBuilder.process(notificationContent: &notificationContent,
+                                                 notificationItem: notificationItem,
+                                                 mediaProvider: mediaProvider)
+
+        #expect(notificationContent.body == UntranslatedL10n.notificationPrivacyControlledMessage)
+        #expect(notificationContent.attachments.isEmpty)
+    }
+
+    @Test
+    func rawEventPrivacyMarkerDetectionMatchesUnsignedPrivacyFlag() {
+        #expect(NotificationItemProxy.isPrivacyControlledRawEvent(#"{"unsigned":{"com.heyujk.junchat.privacy_mode":true,"com.heyujk.junchat.privacy_mode.read_based":true}}"#))
+        #expect(NotificationItemProxy.isPrivacyControlledRawEvent(#"{"unsigned":{"com.heyujk.junchat.privacy_mode":true}}"#))
+        #expect(!NotificationItemProxy.isPrivacyControlledRawEvent(#"{"unsigned":{"com.heyujk.junchat.privacy_mode":false}}"#))
+        #expect(!NotificationItemProxy.isPrivacyControlledRawEvent(#"{"content":{"com.heyujk.junchat.privacy_mode":true}}"#))
+        #expect(!NotificationItemProxy.isPrivacyControlledRawEvent(#"{"unsigned":{"com.heyujk.junchat.privacy_mode":"true"}}"#))
+        #expect(!NotificationItemProxy.isPrivacyControlledRawEvent("not-json"))
+    }
 }

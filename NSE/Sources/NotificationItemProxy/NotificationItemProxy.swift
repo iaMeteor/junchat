@@ -10,7 +10,27 @@ import Foundation
 import MatrixRustSDK
 import UserNotifications
 
+private struct PrivacyModeNotificationEventJSON: Decodable {
+    let unsigned: PrivacyModeNotificationUnsignedJSON?
+}
+
+private struct PrivacyModeNotificationUnsignedJSON: Decodable {
+    let privacyMode: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case privacyMode = "com.heyujk.junchat.privacy_mode"
+    }
+}
+
 struct NotificationItemProxy: NotificationItemProxyProtocol {
+    static func isPrivacyControlledRawEvent(_ rawEvent: String) -> Bool {
+        guard let eventJSON = try? JSONDecoder().decode(PrivacyModeNotificationEventJSON.self, from: Data(rawEvent.utf8)) else {
+            return false
+        }
+
+        return eventJSON.unsigned?.privacyMode == true
+    }
+
     let notificationItem: NotificationItem
     let eventID: String
     let receiverID: String
@@ -64,6 +84,10 @@ struct NotificationItemProxy: NotificationItemProxyProtocol {
     
     var hasMention: Bool {
         notificationItem.hasMention ?? false
+    }
+
+    var isPrivacyControlled: Bool {
+        Self.isPrivacyControlledRawEvent(notificationItem.rawEvent)
     }
 
     var senderAvatarMediaSource: MediaSourceProxy? {
@@ -139,6 +163,10 @@ struct EmptyNotificationItemProxy: NotificationItemProxyProtocol {
     }
     
     var hasMention: Bool {
+        false
+    }
+
+    var isPrivacyControlled: Bool {
         false
     }
     

@@ -15,6 +15,13 @@ struct NotificationBadgeServerSnapshot: Codable, Equatable {
     let revision: UInt64
     let total: Int
 
+    init(userID: String, generation: String, revision: UInt64, total: Int) {
+        self.userID = userID
+        self.generation = generation
+        self.revision = revision
+        self.total = total
+    }
+
     init?(payload: [AnyHashable: Any]) {
         guard let state = payload["junchat_badge_state"] as? [String: Any],
               Set(state.keys) == ["user_id", "generation", "revision"],
@@ -280,6 +287,13 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
                    serverSnapshot.generation == state.serverSnapshot?.generation,
                    serverSnapshot.revision > (state.serverSnapshot?.revision ?? 0) {
                     state.serverSnapshot = serverSnapshot
+                    if let roomID, contributesToBadge != nil {
+                        recordNotification(roomID: roomID,
+                                           eventID: eventID,
+                                           contributesToBadge: contributesToBadge,
+                                           fallback: fallback,
+                                           state: &state)
+                    }
                 }
                 return NSNumber(value: persistIfChanged(state, currentState: previousState).snapshot.count)
             }
@@ -340,11 +354,13 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
         withExclusiveLock(fallback: nil) {
             guard var state = loadStatePruningExpiredProvisionalEntries(),
                   state.userID == userID,
-                  state.isReconciled else {
+                  state.isReconciled || state.serverSnapshot != nil else {
                 return nil
             }
 
             let previousState = state
+            let clearedRoomCount = max(state.badgeRoomCounts[roomID] ?? 0,
+                                       state.recentAuthoritativeRoomCounts?[roomID] ?? 0)
             state.unreadCountsByRoom[roomID] = nil
             state.recentNotificationEvents = state.recentNotificationEvents.filter { $0.value.roomID != roomID }
             state.provisionalNotificationEvents = state.provisionalNotificationEvents.filter { $0.value.roomID != roomID }
@@ -360,6 +376,12 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
                 state.recentAuthoritativeCount = nil
                 state.recentAuthoritativeDate = nil
                 state.recentAuthoritativeRoomCounts = nil
+            }
+            if let serverSnapshot = state.serverSnapshot, clearedRoomCount > 0 {
+                state.serverSnapshot = NotificationBadgeServerSnapshot(userID: serverSnapshot.userID,
+                                                                       generation: serverSnapshot.generation,
+                                                                       revision: serverSnapshot.revision,
+                                                                       total: max(0, serverSnapshot.total - clearedRoomCount))
             }
             return persistIfChanged(state, currentState: previousState).snapshot
         }
@@ -393,6 +415,7 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
     func reset() {
         withExclusiveLock(fallback: ()) {
             let revision = (loadState()?.revision ?? 0) &+ 1
+            userDefaults.removeObject(forKey: Self.legacyStorageKey)
             saveState(.init(userID: "",
                             isReconciled: true,
                             revision: revision,
@@ -419,6 +442,8 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
         }
         let state = migratedState(from: legacyState)
         saveState(state)
+        userDefaults.removeObject(forKey: Self.legacyStorageKey)
+        userDefaults.synchronize()
         return state
     }
 
@@ -551,7 +576,7 @@ final class NotificationBadgeRoomLedger: @unchecked Sendable {
                                                                  countAfterEvent: provisionalEvent.countAfterEvent,
                                                                  date: now())
                 didAddContribution = true
-            } else if state.isReconciled, !wasSeen {
+            } else if state.isReconciled || state.serverSnapshot != nil, !wasSeen {
                 state.recentNotificationEvents[eventKey] = .init(roomID: roomID,
                                                                  countAfterEvent: incremented(state.badgeRoomCounts[roomID] ?? 0),
                                                                  date: now())

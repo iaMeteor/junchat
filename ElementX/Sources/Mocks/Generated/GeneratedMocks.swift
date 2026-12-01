@@ -14305,6 +14305,11 @@ class NotificationItemProxyMock: NotificationItemProxyProtocol, @unchecked Senda
         set(value) { underlyingHasMention = value }
     }
     var underlyingHasMention: Bool!
+    var isPrivacyControlled: Bool {
+        get { return underlyingIsPrivacyControlled }
+        set(value) { underlyingIsPrivacyControlled = value }
+    }
+    var underlyingIsPrivacyControlled: Bool!
     var threadRootEventID: String?
 
 }

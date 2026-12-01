@@ -221,6 +221,21 @@ final class NotificationManagerTests {
         #expect(notificationCenter.setBadgeCountReceivedCount == 2)
     }
 
+    @Test
+    func openingRoomWithOrderedBadgeUpdatesLocalAndRefreshedBadgeCount() async throws {
+        await configureOrderedManager()
+        let ledger = appSettings.notificationBadgeRoomLedger
+        let initial = try serverSnapshot(revision: "5", total: 4)
+        _ = ledger.reconcileServerSnapshot(initial, expectedGeneration: nil)
+        _ = ledger.reconcile(userID: clientProxy.userID, unreadCountsByRoom: ["!room1:example.org": 2, "!room2:example.org": 2])
+        clientProxy.junchatBadgeSnapshotReturnValue = nil
+
+        await notificationManager.removeDeliveredMessageNotifications(for: "!room1:example.org")
+
+        #expect(notificationCenter.setBadgeCountReceivedCount == 2)
+        #expect(ledger.serverSnapshot(for: clientProxy.userID)?.total == 2)
+    }
+
     private func configureOrderedManager() async {
         notificationManager = NotificationManager(notificationCenter: notificationCenter,
                                                   appSettings: appSettings, orderedBadgeSnapshotsEnabled: true)

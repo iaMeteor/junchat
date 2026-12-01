@@ -71,12 +71,20 @@ struct NotificationContentBuilder {
             
             switch messageContent {
             case .roomMessage(let messageType, _):
-                await processRoomMessage(notificationContent: &notificationContent,
-                                         notificationItem: notificationItem,
-                                         messageType: messageType,
-                                         mediaProvider: mediaProvider)
+                if notificationItem.isPrivacyControlled {
+                    applyPrivacyControlledContent(to: &notificationContent)
+                } else {
+                    await processRoomMessage(notificationContent: &notificationContent,
+                                             notificationItem: notificationItem,
+                                             messageType: messageType,
+                                             mediaProvider: mediaProvider)
+                }
             case .poll(let question):
-                notificationContent.body = L10n.commonPollSummary(question)
+                if notificationItem.isPrivacyControlled {
+                    applyPrivacyControlledContent(to: &notificationContent)
+                } else {
+                    notificationContent.body = L10n.commonPollSummary(question)
+                }
             case .callInvite:
                 notificationContent.body = L10n.commonUnsupportedCall
             case .rtcNotification:
@@ -115,6 +123,11 @@ struct NotificationContentBuilder {
         return .init(named: callNotificationSoundName)
     }
     
+    private func applyPrivacyControlledContent(to notificationContent: inout UNMutableNotificationContent) {
+        notificationContent.body = UntranslatedL10n.notificationPrivacyControlledMessage
+        notificationContent.attachments = []
+    }
+
     private func processEmpty(_ notificationContent: inout UNMutableNotificationContent) {
         notificationContent.title = InfoPlistReader(bundle: .app).bundleDisplayName
         notificationContent.body = L10n.notification

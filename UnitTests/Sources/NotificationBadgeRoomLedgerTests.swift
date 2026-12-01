@@ -676,6 +676,17 @@ struct NotificationBadgeRoomLedgerTests {
                                                  contributesToBadge: true,
                                                  fallback: 1) == 2)
         #expect(fixture.userDefaults.data(forKey: "junchat.notificationBadgeRoomLedger.v6") != nil)
+        #expect(fixture.userDefaults.data(forKey: "junchat.notificationBadgeRoomLedger.v5") == nil)
+    }
+
+    @Test
+    func resetRemovesLegacyVersionFiveKey() throws {
+        let fixture = try makeLedger()
+        fixture.userDefaults.set(Data("legacy".utf8), forKey: "junchat.notificationBadgeRoomLedger.v5")
+
+        fixture.ledger.reset()
+
+        #expect(fixture.userDefaults.data(forKey: "junchat.notificationBadgeRoomLedger.v5") == nil)
     }
 
     private func makeLedger(now: @escaping @Sendable () -> Date = { .now }) throws -> LedgerFixture {
@@ -845,6 +856,53 @@ extension NotificationBadgeRoomLedgerTests {
         #expect(content.badge == 4)
         #expect(ledger.serverSnapshot(for: userID)?.revision == 5)
         #expect(ledger.serverSnapshot(for: userID)?.total == 4)
+    }
+
+    @Test
+    func orderedBadgeMarkRoomReadDecrementsServerSnapshotTotalWithoutRegressingRevision() throws {
+        let fixture = try makeLedger()
+        let ledger = fixture.ledger
+        let userID = "@alice:example.org"
+        ledger.prepare(for: userID)
+        let initial = try serverSnapshot(total: 4, revision: "5", userID: userID)
+        _ = ledger.reconcileServerSnapshot(initial, expectedGeneration: nil)
+        _ = ledger.reconcile(userID: userID, unreadCountsByRoom: ["!room1:example.org": 2, "!room2:example.org": 2])
+
+        let afterRead = try #require(ledger.markRoomRead(userID: userID, roomID: "!room1:example.org"))
+        #expect(afterRead.count == 2)
+        #expect(ledger.serverSnapshot(for: userID)?.total == 2)
+        #expect(ledger.serverSnapshot(for: userID)?.revision == 5)
+
+        // Marking the same room read again is idempotent and does not double-decrement.
+        #expect(ledger.markRoomRead(userID: userID, roomID: "!room1:example.org")?.count == 2)
+        // A stale server refresh at the same revision does not undo the local read decrement.
+        #expect(ledger.reconcileServerSnapshot(initial, expectedGeneration: initial.generation)?.count == 2)
+        // A newer server revision supersedes cleanly.
+        let newer = try serverSnapshot(total: 1, revision: "6", userID: userID)
+        #expect(ledger.reconcileServerSnapshot(newer, expectedGeneration: initial.generation)?.count == 1)
+    }
+
+    @Test
+    func orderedBadgeMarkRoomReadWorksBeforeRoomListReconciles() throws {
+        let fixture = try makeLedger()
+        let ledger = fixture.ledger
+        let userID = "@alice:example.org"
+        ledger.prepare(for: userID)
+        let initial = try serverSnapshot(total: 1, revision: "1", userID: userID)
+        _ = ledger.reconcileServerSnapshot(initial, expectedGeneration: nil)
+        let pushed = try serverSnapshot(total: 2, revision: "2", userID: userID)
+        _ = ledger.applyNotification(userID: userID,
+                                     roomID: "!room1:example.org",
+                                     eventID: "$evt1",
+                                     contributesToBadge: true,
+                                     isAuthoritative: true,
+                                     serverSnapshot: pushed,
+                                     fallback: 2)
+
+        let afterRead = try #require(ledger.markRoomRead(userID: userID, roomID: "!room1:example.org"))
+        #expect(afterRead.count == 1)
+        #expect(ledger.serverSnapshot(for: userID)?.total == 1)
+        #expect(ledger.serverSnapshot(for: userID)?.revision == 2)
     }
 }
 

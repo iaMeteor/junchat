@@ -611,7 +611,7 @@ struct NotificationBadgePolicyTests {
     }
 
     @Test
-    func registryCompletesRegistrationsAfterExpirationImmediately() throws {
+    func registryAllowsRegistrationsAfterExpirationFinishes() throws {
         let content = try #require(makeContent(contract: expectedBadgeContract, total: 6)
             .normalizedMutableContentForBadgeDelivery())
         let recorder = LockedBadgeRecorder()
@@ -619,14 +619,71 @@ struct NotificationBadgePolicyTests {
         let registry = NotificationContentCompletionRegistry()
 
         registry.completeAll()
-        registry.register(bestAttemptContent: content) { content in
+        let completion = registry.register(bestAttemptContent: content) { content in
             recorder.append(content.badge)
             delivered.signal()
         }
 
-        #expect(delivered.wait(timeout: .now()) == .success)
-        #expect(recorder.badges == [6])
+        #expect(delivered.wait(timeout: .now()) == .timedOut)
+        #expect(registry.inFlightCount == 1)
+        let preparedContent = try #require(makeContent(contract: expectedBadgeContract, total: 9)
+            .normalizedMutableContentForBadgeDelivery())
+        #expect(completion.prepare(bestAttemptContent: preparedContent) { content, _, delivery in
+            delivery(content)
+        })
+
+        completion.complete()
+
+        #expect(delivered.wait(timeout: .now() + 2) == .success)
+        #expect(recorder.badges == [9])
         #expect(registry.inFlightCount == 0)
+    }
+
+    @Test
+    func secondExtensionInstanceProcessesNormallyAfterFirstInstanceExpires() throws {
+        let firstExtension = NotificationServiceExtension(settings: AppSettings(),
+                                                          appHooks: AppHooks(),
+                                                          configureTarget: false)
+        let secondExtension = NotificationServiceExtension(settings: AppSettings(),
+                                                           appHooks: AppHooks(),
+                                                           configureTarget: false)
+        let firstContent = try #require(makeContent(contract: expectedBadgeContract, total: 3)
+            .normalizedMutableContentForBadgeDelivery())
+        let secondContent = try #require(makeContent(contract: expectedBadgeContract, total: 7)
+            .normalizedMutableContentForBadgeDelivery())
+        let firstDelivered = DispatchSemaphore(value: 0)
+        let secondDelivered = DispatchSemaphore(value: 0)
+        let recorder = LockedBadgeRecorder()
+
+        firstExtension.notificationContentCompletions.register(bestAttemptContent: firstContent) { content in
+            recorder.append(content.badge)
+            firstDelivered.signal()
+        }
+        let secondCompletion = secondExtension.notificationContentCompletions.register(bestAttemptContent: secondContent) { content in
+            recorder.append(content.badge)
+            secondDelivered.signal()
+        }
+
+        firstExtension.serviceExtensionTimeWillExpire()
+
+        #expect(firstDelivered.wait(timeout: .now() + 2) == .success)
+        #expect(secondDelivered.wait(timeout: .now()) == .timedOut)
+        #expect(firstExtension.notificationContentCompletions.inFlightCount == 0)
+        #expect(secondExtension.notificationContentCompletions.inFlightCount == 1)
+        let preparedSecondContent = try #require(makeContent(contract: expectedBadgeContract, total: 8)
+            .normalizedMutableContentForBadgeDelivery())
+        #expect(secondCompletion.prepare(bestAttemptContent: preparedSecondContent) { content, _, delivery in
+            delivery(content)
+        })
+
+        let decryptedContent = try #require(makeContent(contract: expectedBadgeContract, total: 8)
+            .normalizedMutableContentForBadgeDelivery())
+        decryptedContent.body = "Decrypted message"
+        secondCompletion.complete(with: decryptedContent)
+
+        #expect(secondDelivered.wait(timeout: .now() + 2) == .success)
+        #expect(recorder.badges == [3, 8])
+        #expect(secondExtension.notificationContentCompletions.inFlightCount == 0)
     }
 
     @Test
@@ -1175,6 +1232,86 @@ extension NotificationBadgePolicyTests {
         #expect(delivered?.badge == 4)
         #expect(delivered?.body == content.body)
         #expect(fixture.ledger.serverSnapshot(for: userID) == latest)
+    }
+
+    @Test
+    func sequencerOrdersClaimsByServerRevisionRatherThanLocalArrivalOrder() throws {
+        let fixture = try NotificationBadgeFinalizerFixture()
+        let sequencer = NSEAuthoritativeBadgeSequencer()
+        let generation = "16a85460-6ed5-4cf9-ae72-f53689a2f831"
+        let userID = "@alice:example.org"
+
+        let newerContent = makeContent(contract: expectedBadgeContract, total: 4)
+        newerContent.userInfo["pusher_notification_client_identifier"] = "client"
+        newerContent.userInfo["junchat_badge_state"] = [
+            "user_id": userID,
+            "generation": generation,
+            "revision": "5"
+        ]
+        let newerClaim = try #require(sequencer.claim(for: newerContent, resolvedReceiverID: nil))
+
+        let staleContent = makeContent(contract: expectedBadgeContract, total: 1)
+        staleContent.userInfo["pusher_notification_client_identifier"] = "client"
+        staleContent.userInfo["junchat_badge_state"] = [
+            "user_id": userID,
+            "generation": generation,
+            "revision": "2"
+        ]
+        let staleClaim = try #require(sequencer.claim(for: staleContent, resolvedReceiverID: nil))
+
+        #expect(sequencer.latestClaim(replacing: staleClaim) == newerClaim)
+        #expect(sequencer.latestClaim(replacing: staleClaim).badge == 4)
+
+        var submittedBadges = [Int]()
+        var deliveredBadge: Int?
+        NSEBadgeContentFinalizer.finalize(staleContent,
+                                          userID: nil,
+                                          ledger: fixture.ledger,
+                                          authoritativeBadgeClaim: staleClaim,
+                                          authoritativeBadgeSequencer: sequencer,
+                                          badgeSetter: { count, completion in
+                                              submittedBadges.append(count)
+                                              completion(nil)
+                                          },
+                                          delivery: { content in
+                                              deliveredBadge = content.badge?.intValue
+                                          })
+
+        #expect(submittedBadges == [4])
+        #expect(deliveredBadge == 4)
+    }
+
+    @Test
+    func sequencerAdvancesOnHigherServerRevisionAndIgnoresLegacyDowngrade() throws {
+        let sequencer = NSEAuthoritativeBadgeSequencer()
+        let generation = "16a85460-6ed5-4cf9-ae72-f53689a2f831"
+        let userID = "@alice:example.org"
+
+        let firstContent = makeContent(contract: expectedBadgeContract, total: 2)
+        firstContent.userInfo["pusher_notification_client_identifier"] = "client"
+        firstContent.userInfo["junchat_badge_state"] = [
+            "user_id": userID,
+            "generation": generation,
+            "revision": "2"
+        ]
+        let firstClaim = try #require(sequencer.claim(for: firstContent, resolvedReceiverID: nil))
+
+        let higherContent = makeContent(contract: expectedBadgeContract, total: 5)
+        higherContent.userInfo["pusher_notification_client_identifier"] = "client"
+        higherContent.userInfo["junchat_badge_state"] = [
+            "user_id": userID,
+            "generation": generation,
+            "revision": "4"
+        ]
+        let higherClaim = try #require(sequencer.claim(for: higherContent, resolvedReceiverID: nil))
+
+        let legacyContent = makeContent(contract: expectedBadgeContract, total: 0)
+        legacyContent.userInfo["pusher_notification_client_identifier"] = "client"
+        let legacyClaim = try #require(sequencer.claim(for: legacyContent, resolvedReceiverID: nil))
+
+        #expect(sequencer.latestClaim(replacing: firstClaim) == higherClaim)
+        #expect(sequencer.latestClaim(replacing: legacyClaim) == higherClaim)
+        #expect(sequencer.latestClaim(replacing: legacyClaim).badge == 5)
     }
 }
 

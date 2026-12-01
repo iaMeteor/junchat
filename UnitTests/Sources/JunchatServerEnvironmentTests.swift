@@ -113,6 +113,40 @@ struct JunchatServerEnvironmentTests {
     }
 
     @Test
+    func rejectsMissingPushGatewayNotifyURLInsteadOfFallingBackToProduction() {
+        let dictionary: [String: Any] = [
+            "JunchatMatrixAccountProvider": "canary.junchat.yyzs120.cn",
+            "JunchatOIDCRedirectURL": "https://canary.junchat.yyzs120.cn/oidc/login",
+            "JunchatPushGatewayBaseURL": "https://canary.junchat.yyzs120.cn/push",
+            "JunchatAccountDisableURL": "https://canary.junchat.yyzs120.cn/junchat-push/account/disable-self",
+            "JunchatDiagnosticsEndpoint": "https://canary.junchat.yyzs120.cn/diagnostics/api/events",
+            "JunchatRageshakeEnabled": "NO",
+            "JunchatBackgroundAppRefreshTaskIdentifier": "com.heyujk.junchat.canary.background.refresh"
+        ]
+
+        #expect(JunchatServerEnvironment(infoDictionary: dictionary) == nil)
+    }
+
+    @Test
+    func canaryNotifyURLIsIsolatedFromProductionNotifyURL() throws {
+        let dictionary: [String: Any] = [
+            "JunchatMatrixAccountProvider": "canary.junchat.yyzs120.cn",
+            "JunchatOIDCRedirectURL": "https://canary.junchat.yyzs120.cn/oidc/login",
+            "JunchatPushGatewayBaseURL": "https://canary.junchat.yyzs120.cn/push",
+            "JunchatPushGatewayNotifyURL": "https://canary.junchat.yyzs120.cn/_matrix/push/v1/notify?junchat-sygnal=canary",
+            "JunchatAccountDisableURL": "https://canary.junchat.yyzs120.cn/junchat-push/account/disable-self",
+            "JunchatDiagnosticsEndpoint": "https://canary.junchat.yyzs120.cn/diagnostics/api/events",
+            "JunchatRageshakeEnabled": "NO",
+            "JunchatBackgroundAppRefreshTaskIdentifier": "com.heyujk.junchat.canary.background.refresh"
+        ]
+
+        let canary = try #require(JunchatServerEnvironment(infoDictionary: dictionary))
+
+        #expect(canary.pushGatewayNotifyURL.host == "canary.junchat.yyzs120.cn")
+        #expect(canary.pushGatewayNotifyURL != JunchatServerEnvironment.production.pushGatewayNotifyURL)
+    }
+
+    @Test
     func emergencyAccountDisableClientPostsToConfiguredURLWithBearerToken() async throws {
         let endpoint = try #require(URL(string: "https://junchat.yyzs120.cn/junchat-push/account/disable-self"))
         let capturedRequest = LockedBox<URLRequest?>(nil)

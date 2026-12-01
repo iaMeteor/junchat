@@ -40,6 +40,8 @@ internal enum UntranslatedL10n {
   internal static var linkPresentationPickerTitle: String { return UntranslatedL10n.tr("Untranslated", "link_presentation_picker_title") }
   /// Plain text
   internal static var linkPresentationText: String { return UntranslatedL10n.tr("Untranslated", "link_presentation_text") }
+  /// New disappearing message
+  internal static var notificationPrivacyControlledMessage: String { return UntranslatedL10n.tr("Untranslated", "notification_privacy_controlled_message") }
   /// Added to send queue
   internal static var screenMessageForwardingAddedToSendQueue: String { return UntranslatedL10n.tr("Untranslated", "screen_message_forwarding_added_to_send_queue") }
   /// Adding
@@ -80,6 +82,10 @@ internal enum UntranslatedL10n {
   }
   /// Delete messages?
   internal static var screenRoomMessageSelectionDeleteConfirmationTitle: String { return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_delete_confirmation_title") }
+  /// Failed to delete %1$d of %2$d messages
+  internal static func screenRoomMessageSelectionDeletePartialFailure(_ p1: Int, _ p2: Int) -> String {
+    return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_delete_partial_failure", p1, p2)
+  }
   /// Plural format key: "%#@VARIABLE@"
   internal static func screenRoomMessageSelectionSelectedCount(_ p1: Int) -> String {
     return UntranslatedL10n.tr("Untranslated", "screen_room_message_selection_selected_count", p1)

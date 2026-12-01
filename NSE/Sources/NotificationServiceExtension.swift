@@ -254,6 +254,7 @@ final class NSEAuthoritativeBadgeSequencer: @unchecked Sendable {
     struct Claim: Equatable {
         fileprivate let scope: String
         fileprivate let generation: UInt64
+        fileprivate let orderedSnapshot: NotificationBadgeServerSnapshot?
         let badge: Int
     }
 
@@ -269,9 +270,24 @@ final class NSEAuthoritativeBadgeSequencer: @unchecked Sendable {
         }
 
         let scope = content.pusherNotificationClientIdentifier ?? "unscoped"
+        let orderedSnapshot = content.orderedBadgeSnapshot
         return lock.withLock {
             generation &+= 1
-            let claim = Claim(scope: scope, generation: generation, badge: badge)
+            let claim = Claim(scope: scope,
+                              generation: generation,
+                              orderedSnapshot: orderedSnapshot,
+                              badge: badge)
+            if let existing = latestClaims[scope],
+               let existingSnapshot = existing.orderedSnapshot {
+                guard let orderedSnapshot else {
+                    return claim
+                }
+                if existingSnapshot.userID == orderedSnapshot.userID,
+                   existingSnapshot.generation == orderedSnapshot.generation,
+                   orderedSnapshot.revision <= existingSnapshot.revision {
+                    return claim
+                }
+            }
             latestClaims[scope] = claim
             return claim
         }
@@ -302,7 +318,7 @@ final class NSEAuthoritativeBadgeSequencer: @unchecked Sendable {
 final class NotificationContentCompletionRegistry: @unchecked Sendable {
     private let lock = NSCondition()
     private var completions = [UUID: NotificationContentCompletion]()
-    private var hasExpired = false
+    private var activeExpirationCount = 0
 
     var inFlightCount: Int {
         lock.withLock { completions.count }
@@ -321,7 +337,7 @@ final class NotificationContentCompletionRegistry: @unchecked Sendable {
                                                        contentHandler: contentHandler)
         let shouldExpire = lock.withLock {
             completions[identifier] = completion
-            return hasExpired
+            return activeExpirationCount > 0
         }
         if shouldExpire {
             completion.expire()
@@ -331,7 +347,7 @@ final class NotificationContentCompletionRegistry: @unchecked Sendable {
 
     func completeAll() {
         lock.lock()
-        hasExpired = true
+        activeExpirationCount += 1
         let snapshot = Array(completions.values)
         lock.unlock()
 
@@ -345,6 +361,7 @@ final class NotificationContentCompletionRegistry: @unchecked Sendable {
         while !completions.isEmpty {
             lock.wait()
         }
+        activeExpirationCount -= 1
         lock.unlock()
     }
 
@@ -467,11 +484,12 @@ class NotificationServiceExtension: UNNotificationServiceExtension {
     private static var targetConfiguration: Target.ConfigurationResult?
 
     private static let firstNotificationThreshold: TimeInterval = 15 * 60
-    private static let notificationContentCompletions = NotificationContentCompletionRegistry()
     private static let authoritativeBadgeSequencer = NSEAuthoritativeBadgeSequencer()
     private static let firstNotificationTracker = NSEFirstNotificationTracker()
 
-    private let settings: CommonSettingsProtocol = AppSettings()
+    let notificationContentCompletions = NotificationContentCompletionRegistry()
+
+    private let settings: CommonSettingsProtocol
     private let appHooks: AppHooks
 
     private let keychainController = KeychainController(service: .sessions,
@@ -486,24 +504,34 @@ class NotificationServiceExtension: UNNotificationServiceExtension {
         MXLog.info("\(tag) deinit")
     }
 
-    override init() {
-        appHooks = AppHooks()
-        appHooks.setUp()
+    init(settings: CommonSettingsProtocol,
+         appHooks: AppHooks,
+         configureTarget: Bool) {
+        self.settings = settings
+        self.appHooks = appHooks
 
-        // If the device is still locked then we can't write to the app group container and
-        // the target configuration will fail. We could call exit(0) here, however with the
-        // notification filtering entitlement that results in the notification being discarded
-        // so we need to wait for the delegate method to be called and bail out there instead.
-        if !BootDetectionManager.isDeviceLockedAfterReboot(containerURL: URL.appGroupContainerDirectory),
-           Self.targetConfiguration == nil {
-            Self.targetConfiguration = Target.nse.configure(logLevel: settings.logLevel,
-                                                            traceLogPacks: settings.traceLogPacks,
-                                                            sentryURL: nil,
-                                                            rageshakeURL: settings.bugReportRageshakeURL,
-                                                            appHooks: appHooks)
+        if configureTarget {
+            appHooks.setUp()
+
+            // If the device is still locked then we can't write to the app group container and
+            // the target configuration will fail. We could call exit(0) here, however with the
+            // notification filtering entitlement that results in the notification being discarded
+            // so we need to wait for the delegate method to be called and bail out there instead.
+            if !BootDetectionManager.isDeviceLockedAfterReboot(containerURL: URL.appGroupContainerDirectory),
+               Self.targetConfiguration == nil {
+                Self.targetConfiguration = Target.nse.configure(logLevel: settings.logLevel,
+                                                                traceLogPacks: settings.traceLogPacks,
+                                                                sentryURL: nil,
+                                                                rageshakeURL: settings.bugReportRageshakeURL,
+                                                                appHooks: appHooks)
+            }
         }
 
         super.init()
+    }
+
+    override convenience init() {
+        self.init(settings: AppSettings(), appHooks: AppHooks(), configureTarget: true)
     }
 
     /// The already delivered notifications that describe the same event as `content`.
@@ -546,8 +574,8 @@ class NotificationServiceExtension: UNNotificationServiceExtension {
     }
 
     override func didReceive(_ request: UNNotificationRequest, withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void) {
-        let completion = Self.notificationContentCompletions.register(bestAttemptContent: request.content.badgeReplacementContentForDelivery,
-                                                                      contentHandler: contentHandler)
+        let completion = notificationContentCompletions.register(bestAttemptContent: request.content.badgeReplacementContentForDelivery,
+                                                                 contentHandler: contentHandler)
         removeDuplicateDeliveredNotifications(for: request.content)
 
         let receiverID = resolvedReceiverID(for: request.content)
@@ -684,7 +712,7 @@ class NotificationServiceExtension: UNNotificationServiceExtension {
     }
 
     override func serviceExtensionTimeWillExpire() {
-        Self.notificationContentCompletions.completeAll()
+        notificationContentCompletions.completeAll()
     }
 
     // MARK: - Boot handling

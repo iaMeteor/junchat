@@ -13,6 +13,7 @@
 "link_presentation_card" = "Card";
 "link_presentation_picker_title" = "Link display";
 "link_presentation_text" = "Plain text";
+"notification_privacy_controlled_message" = "New disappearing message";
 "screen_message_forwarding_added_to_send_queue" = "Added to send queue";
 "screen_message_forwarding_adding" = "Adding";
 "screen_message_forwarding_adding_to_send_queue" = "Adding to send queue";
@@ -28,6 +29,7 @@
 "screen_message_forwarding_send_again" = "Send again";
 "screen_room_message_selection_changed_error" = "Some selected messages are no longer available. Select them again and try forwarding.";
 "screen_room_message_selection_delete_confirmation_title" = "Delete messages?";
+"screen_room_message_selection_delete_partial_failure" = "Failed to delete %1$d of %2$d messages";
 "screen_roomlist_mark_all_as_read_dialog_content" = "This sends read receipts and may start message expiry timers. Pending invitations will remain.";
 "screen_roomlist_mark_all_as_read_success" = "All chats marked as read";
 "soft_logout_clear_data_dialog_content" = "Clear all data currently stored on this device?\nSign in again to access your account data and messages.";

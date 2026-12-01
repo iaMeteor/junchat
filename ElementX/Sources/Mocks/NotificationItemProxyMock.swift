@@ -33,6 +33,7 @@ struct NotificationItemProxyMockConfiguration {
     var isRoomPrivate = false
     var isNoisy = false
     var hasMention = false
+    var isPrivacyControlled = false
     var threadRootEventID: String?
 }
 
@@ -51,6 +52,7 @@ extension NotificationItemProxyMock {
         underlyingIsRoomPrivate = configuration.isRoomPrivate
         underlyingIsNoisy = configuration.isNoisy
         underlyingHasMention = configuration.hasMention
+        underlyingIsPrivacyControlled = configuration.isPrivacyControlled
         threadRootEventID = configuration.threadRootEventID
     }
 }

@@ -40,6 +40,8 @@ protocol NotificationItemProxyProtocol {
 
     var hasMention: Bool { get }
     
+    var isPrivacyControlled: Bool { get }
+
     var threadRootEventID: String? { get }
 }
 

@@ -173,15 +173,14 @@ struct RoomNotificationSettingsScreenViewModelTests {
             state.notificationSettingsState.isLoaded
         }
         
-        viewModel.state.bindings.allowCustomSetting = true
-        viewModel.context.send(viewAction: .changedAllowCustomSettings)
-        
         await waitForConfirmation { confirmation in
             notificationSettingsProxyMock.setNotificationModeRoomIdModeClosure = { id, mode in
                 #expect(id == roomProxyMock.id)
                 #expect(mode == .mentionsAndKeywordsOnly)
                 confirmation()
             }
+            viewModel.state.bindings.allowCustomSetting = true
+            viewModel.context.send(viewAction: .changedAllowCustomSettings)
         }
         try await deferred.fulfill()
     }
