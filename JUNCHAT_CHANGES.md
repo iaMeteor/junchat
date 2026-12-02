@@ -2,6 +2,18 @@
 
 JunChat fork release notes are recorded here. Upstream history remains in `CHANGES.md`.
 
+## 2.0.2 (2026-12-01)
+
+- Hardens Notification Service Extension timeout recovery, two-step ordered badge tracking, and privacy-mode notification redaction.
+- Enforces CallKit VoIP push reporting compliance, lock-screen call handoff resilience, isolated audio session restoration, and WebKit call recovery.
+- Preserves unsent composer drafts across rapid send/exit transitions without duplicate sends or wiping concurrent edits, and enforces strict privacy-mode copy/share/export/location/translate boundaries.
+- Prevents password-change retry loops, serializes emergency/no-session sign-out without crashing, and fixes timeline provider-swap forwarding guards.
+- Embeds the verified shared Element Call candidate `0.19.3-junchat.eeff92e8a3ab` (`eeff92e8a3abba844091efc829228222b12793dd`).
+
+### Build 60 (2026-12-01)
+
+- Finalized 2.0.2 release candidate built against shared Element Call `0.19.3-junchat.eeff92e8a3ab`.
+
 ## 2.0.1 (2026-10-07)
 
 - Recovers incomplete microphone and camera publications without leaving stale server registrations; cancellation and recovery remain bounded.
